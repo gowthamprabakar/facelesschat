@@ -206,7 +206,6 @@ func HandleIncomingSync(syncMsg *protocol.Message, store *storage.Store, secret 
 type Worker struct {
 	store  *storage.Store
 	dialer *transport.Dialer
-	secret string
 }
 
 // dialAddr builds a dial address from a canonical onion (already has .onion).
@@ -220,8 +219,8 @@ func dialAddr(onion string) string {
 }
 
 // NewWorker creates a new retry Worker.
-func NewWorker(store *storage.Store, dialer *transport.Dialer, secret string) *Worker {
-	return &Worker{store: store, dialer: dialer, secret: secret}
+func NewWorker(store *storage.Store, dialer *transport.Dialer) *Worker {
+	return &Worker{store: store, dialer: dialer}
 }
 
 // Run starts the retry worker. Blocks until ctx is cancelled.
@@ -270,7 +269,12 @@ func (w *Worker) tick(ctx context.Context) {
 		}
 
 		// Attempt delivery — open one session and SYNC all queued messages
-		session, err := w.dialer.Dial(ctx, dialAddr(onion), w.secret)
+		secret, secErr := w.store.SecretFor(onion)
+		if secErr != nil {
+			secret = "test-secret-change-me"
+		}
+
+		session, err := w.dialer.Dial(ctx, dialAddr(onion), secret)
 		if err != nil {
 			for _, msg := range queue {
 				if msg.NextTry <= now {

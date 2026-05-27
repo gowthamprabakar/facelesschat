@@ -94,6 +94,25 @@ func runTUI() {
 
 const defaultSecret = "test-secret-change-me"
 
+func resolveSecret(store *storage.Store, onion string) string {
+	secret, err := store.SecretFor(onion)
+	if err != nil {
+		log.Printf("WARNING: no shared secret for %s, using default", onion)
+		return defaultSecret
+	}
+	return secret
+}
+
+func idleTimeout() time.Duration {
+	if s := os.Getenv("TPCHAT_IDLE_TIMEOUT_SEC"); s != "" {
+		var v int
+		if _, err := fmt.Sscanf(s, "%d", &v); err == nil {
+			return time.Duration(v) * time.Second
+		}
+	}
+	return 30 * time.Minute
+}
+
 type model struct {
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -149,7 +168,7 @@ func (m *model) startTor() {
 		return
 	}
 
-	m.ln, err = transport.StartListener(m.svc, tuiPort, m.svc.OnionID(), defaultCipher, false, defaultSecret)
+	m.ln, err = transport.StartListener(m.svc, tuiPort, m.svc.OnionID(), defaultCipher, false, "")
 	if err != nil {
 		m.events <- statusMsg(fmt.Sprintf("Listener error: %v", err))
 		return
@@ -184,6 +203,7 @@ func (m *model) handleSession(session *transport.Session) {
 		peerOnion = "unknown"
 	}
 	_ = m.store.InitConv(peerOnion, nil)
+	peerSecret := resolveSecret(m.store, peerOnion)
 
 	found := false
 	for _, c := range m.contacts {
@@ -198,6 +218,7 @@ func (m *model) handleSession(session *transport.Session) {
 	}
 
 	for {
+		session.SetReadDeadline(time.Now().Add(idleTimeout()))
 		msg, err := session.Recv()
 		if err != nil {
 			if err != io.EOF {
@@ -209,7 +230,7 @@ func (m *model) handleSession(session *transport.Session) {
 		switch msg.Type {
 		case protocol.TypeMSG:
 			encBytes, _ := base64.StdEncoding.DecodeString(msg.Payload)
-			plain, err := crypto.Decrypt(encBytes, defaultSecret)
+			plain, err := crypto.Decrypt(encBytes, peerSecret)
 			if err != nil {
 				m.events <- statusMsg(fmt.Sprintf("Decrypt error: %v", err))
 				continue
@@ -242,7 +263,7 @@ func (m *model) sendMessage(text string) {
 		return
 	}
 	now := time.Now().UnixMilli()
-	msgID := fmt.Sprintf("%x", now)
+	msgID := storage.GenerateMsgID(m.svc.OnionID())
 	stored := &storage.Message{
 		ID:     msgID,
 		Dir:    "out",
@@ -256,7 +277,8 @@ func (m *model) sendMessage(text string) {
 	m.messages = append(m.messages, stored)
 
 	go func() {
-		session, err := m.dialer.Dial(m.ctx, m.convWith+".onion:7777", defaultSecret)
+		secret := resolveSecret(m.store, m.convWith)
+		session, err := m.dialer.Dial(m.ctx, m.convWith+".onion:7777", secret)
 		if err != nil {
 			m.store.AppendQueue(m.convWith, stored)
 			m.events <- statusMsg(fmt.Sprintf("Queued (peer offline): %v", err))
@@ -454,7 +476,7 @@ func runDaemonCmd() {
 		log.Fatalf("Storage: %v", err)
 	}
 
-	ln, err := transport.StartListener(svc, atoi(listenPort, tor.DefaultListenPort), svc.OnionID(), defaultCipher, false, defaultSecret)
+	ln, err := transport.StartListener(svc, atoi(listenPort, tor.DefaultListenPort), svc.OnionID(), defaultCipher, false, "")
 	if err != nil {
 		log.Fatalf("Listener: %v", err)
 	}
@@ -462,7 +484,7 @@ func runDaemonCmd() {
 
 	// Start retry worker
 	dialer := transport.NewDialer(svc, svc.OnionID(), defaultCipher, false)
-	rw := queue.NewWorker(store, dialer, defaultSecret)
+	rw := queue.NewWorker(store, dialer)
 	go rw.Run(ctx)
 
 	log.Printf("Daemon ready — %s.onion:7777", svc.OnionID())
@@ -486,12 +508,13 @@ func handleDaemonSession(session *transport.Session, store *storage.Store) {
 		peerOnion = "unknown"
 	}
 	store.InitConv(peerOnion, nil)
+	peerSecret := resolveSecret(store, peerOnion)
 
 	// After handshake, if peer is v2, drain our queue (SYNC)
 	if session.IsV2() {
 		q, _ := store.ReadQueue(peerOnion)
 		for _, pending := range q {
-			enc, _ := crypto.Encrypt([]byte(pending.Body), defaultSecret)
+			enc, _ := crypto.Encrypt([]byte(pending.Body), peerSecret)
 			b64 := base64.StdEncoding.EncodeToString(enc)
 			syncPayload := fmt.Sprintf("%s:%s:%d:%s", pending.ID, pending.Type, pending.TS, b64)
 			session.WriteMessage(protocol.NewMessage(protocol.TypeSync, syncPayload))
@@ -499,8 +522,10 @@ func handleDaemonSession(session *transport.Session, store *storage.Store) {
 	}
 
 	for {
+		session.SetReadDeadline(time.Now().Add(idleTimeout()))
 		msg, err := session.Recv()
 		if err != nil {
+			log.Printf("[%s] session closed: %v", peerOnion, err)
 			return
 		}
 
@@ -517,7 +542,7 @@ func handleDaemonSession(session *transport.Session, store *storage.Store) {
 			if err != nil {
 				continue
 			}
-			plain, err := crypto.Decrypt(encBytes, defaultSecret)
+			plain, err := crypto.Decrypt(encBytes, peerSecret)
 			if err != nil {
 				continue
 			}
@@ -565,7 +590,7 @@ func handleDaemonSession(session *transport.Session, store *storage.Store) {
 			if err != nil {
 				continue
 			}
-			plain, err := crypto.Decrypt(encBytes, defaultSecret)
+			plain, err := crypto.Decrypt(encBytes, peerSecret)
 			if err != nil {
 				continue
 			}
@@ -729,14 +754,14 @@ func runScript() {
 		myOnion = svc.OnionID()
 		dialer = transport.NewDialer(svc, myOnion, defaultCipher, false)
 
-		ln, err := transport.StartListener(svc, *listenPort, myOnion, defaultCipher, false, defaultSecret)
+		ln, err := transport.StartListener(svc, *listenPort, myOnion, defaultCipher, false, "")
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Listener error: %v\n", err)
 			os.Exit(1)
 		}
 		defer ln.Close()
 
-		rw := queue.NewWorker(store, dialer, defaultSecret)
+		rw := queue.NewWorker(store, dialer)
 		go rw.Run(ctx)
 
 		go func() {
@@ -780,9 +805,13 @@ func runScript() {
 			}
 			if err := store.InitConv(onion, meta); err != nil {
 				fmt.Printf("ERROR add-contact: %v\n", err)
-			} else {
-				fmt.Printf("OK added contact %s\n", onion)
+				continue
 			}
+			if err := store.SetSecret(onion, secret); err != nil {
+				fmt.Printf("ERROR storing secret: %v\n", err)
+				continue
+			}
+			fmt.Printf("OK added contact %s\n", onion)
 
 		case "send":
 			if len(parts) < 3 {
@@ -792,7 +821,7 @@ func runScript() {
 			onion := strings.TrimSuffix(parts[1], ".onion")
 			text := strings.Join(parts[2:], " ")
 			now := time.Now().UnixMilli()
-			msgID := fmt.Sprintf("%x", now)
+			msgID := storage.GenerateMsgID(myOnion)
 
 			store.InitConv(onion, nil)
 			stored := &storage.Message{
@@ -805,8 +834,9 @@ func runScript() {
 			}
 			store.AppendMessage(onion, stored)
 
-			dialCtx, dialCancel := context.WithTimeout(ctx, 15*time.Second)
-		session, err := dialer.Dial(dialCtx, onion+".onion:7777", defaultSecret)
+			secret := resolveSecret(store, onion)
+		dialCtx, dialCancel := context.WithTimeout(ctx, 15*time.Second)
+		session, err := dialer.Dial(dialCtx, onion+".onion:7777", secret)
 		dialCancel()
 			if err != nil {
 				store.AppendQueue(onion, stored)
@@ -845,7 +875,7 @@ func runScript() {
 				rawOnion := strings.TrimSuffix(parts[1], ".onion")
 				b64Payload := parts[2]
 				nowRaw := time.Now().UnixMilli()
-				msgIDRaw := fmt.Sprintf("%x", nowRaw)
+				msgIDRaw := storage.GenerateMsgID(myOnion)
 
 				store.InitConv(rawOnion, nil)
 				storedRaw := &storage.Message{
@@ -858,8 +888,9 @@ func runScript() {
 				}
 				store.AppendMessage(rawOnion, storedRaw)
 
+				secret2 := resolveSecret(store, rawOnion)
 				dialCtx2, dialCancel2 := context.WithTimeout(ctx, 15*time.Second)
-				sess2, dialErr := dialer.Dial(dialCtx2, rawOnion+".onion:7777", defaultSecret)
+				sess2, dialErr := dialer.Dial(dialCtx2, rawOnion+".onion:7777", secret2)
 				dialCancel2()
 				if dialErr != nil {
 					store.AppendQueue(rawOnion, storedRaw)

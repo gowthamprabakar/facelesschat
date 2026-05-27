@@ -16,6 +16,13 @@
 package storage
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -44,6 +51,24 @@ var statusPrecedence = map[string]int{
 	StatusDelivered: 2,
 	StatusRead:      3,
 	StatusFailed:    99,
+}
+
+// GenerateMsgID creates a unique message ID per the spec.
+func GenerateMsgID(myOnion string) string {
+	var randBytes [16]byte
+	if _, err := rand.Read(randBytes[:]); err != nil {
+		h := sha256.New()
+		h.Write([]byte(myOnion))
+		_ = binary.Write(h, binary.BigEndian, time.Now().UnixNano())
+		sum := h.Sum(nil)
+		return hex.EncodeToString(sum[:8])
+	}
+	h := sha256.New()
+	h.Write([]byte(myOnion))
+	_ = binary.Write(h, binary.BigEndian, time.Now().UnixNano())
+	h.Write(randBytes[:])
+	sum := h.Sum(nil)
+	return hex.EncodeToString(sum[:8])
 }
 
 // File type constants.
@@ -76,17 +101,37 @@ type ConversationMeta struct {
 
 // Store manages message storage for all conversations.
 type Store struct {
-	mu   sync.Mutex
-	root string // $DATA_DIR/conv/
+	mu          sync.Mutex
+	root        string // $DATA_DIR/conv/
+	identityDir string
+	deviceKey   []byte
 }
 
-// NewStore creates a new Store.
+// NewStore creates a new Store. Generates device key on first launch.
 func NewStore(dataDir string) (*Store, error) {
 	root := filepath.Join(dataDir, "conv")
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return nil, fmt.Errorf("create conv dir: %w", err)
 	}
-	return &Store{root: root}, nil
+	identityDir := filepath.Join(dataDir, "identity")
+	if err := os.MkdirAll(identityDir, 0700); err != nil {
+		return nil, fmt.Errorf("create identity dir: %w", err)
+	}
+	keyPath := filepath.Join(identityDir, "device_key")
+	key, err := os.ReadFile(keyPath)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			return nil, fmt.Errorf("read device key: %w", err)
+		}
+		key = make([]byte, 32)
+		if _, err := rand.Read(key); err != nil {
+			return nil, fmt.Errorf("generate device key: %w", err)
+		}
+		if err := os.WriteFile(keyPath, key, 0600); err != nil {
+			return nil, fmt.Errorf("write device key: %w", err)
+		}
+	}
+	return &Store{root: root, identityDir: identityDir, deviceKey: key}, nil
 }
 
 // ConvDir returns the directory for a conversation.
@@ -132,6 +177,78 @@ func (s *Store) ReadMeta(onion string) (*ConversationMeta, error) {
 		return nil, err
 	}
 	return meta, nil
+}
+
+// SetSecret encrypts and stores a per-conversation shared secret.
+func (s *Store) SetSecret(onion string, secret string) error {
+	dir := s.ConvDir(onion)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	enc, err := s.encryptSecret(secret)
+	if err != nil {
+		return fmt.Errorf("encrypt secret: %w", err)
+	}
+	meta, err := s.ReadMeta(onion)
+	if err != nil {
+		meta = &ConversationMeta{CreatedAt: time.Now().UnixMilli()}
+	}
+	meta.SecretEnc = enc
+	return s.WriteMeta(onion, meta)
+}
+
+// SecretFor loads and decrypts a per-conversation shared secret.
+func (s *Store) SecretFor(onion string) (string, error) {
+	meta, err := s.ReadMeta(onion)
+	if err != nil {
+		return "", fmt.Errorf("no meta for %s: %w", onion, err)
+	}
+	if meta.SecretEnc == "" {
+		return "", fmt.Errorf("no shared secret for %s", onion)
+	}
+	return s.decryptSecret(meta.SecretEnc)
+}
+
+func (s *Store) encryptSecret(plaintext string) (string, error) {
+	block, err := aes.NewCipher(s.deviceKey)
+	if err != nil {
+		return "", err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return "", err
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return "", err
+	}
+	ciphertext := gcm.Seal(nonce, nonce, []byte(plaintext), nil)
+	return base64.StdEncoding.EncodeToString(ciphertext), nil
+}
+
+func (s *Store) decryptSecret(encoded string) (string, error) {
+	ciphertext, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return "", err
+	}
+	block, err := aes.NewCipher(s.deviceKey)
+	if err != nil {
+		return "", err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return "", err
+	}
+	nonceSize := gcm.NonceSize()
+	if len(ciphertext) < nonceSize {
+		return "", fmt.Errorf("ciphertext too short")
+	}
+	nonce, ciphertext := ciphertext[:nonceSize], ciphertext[nonceSize:]
+	plain, err := gcm.Open(nil, nonce, ciphertext, nil)
+	if err != nil {
+		return "", fmt.Errorf("decrypt secret: %w", err)
+	}
+	return string(plain), nil
 }
 
 // ListConvs returns all conversation onion addresses.
@@ -261,8 +378,18 @@ func appendJSONL(filePath, lockPath string, v interface{}) error {
 	if _, err := f.Write(append(data, '\n')); err != nil {
 		return fmt.Errorf("write: %w", err)
 	}
-
-	return f.Sync()
+	if err := f.Sync(); err != nil {
+		return fmt.Errorf("fsync file: %w", err)
+	}
+	dir, err := os.Open(filepath.Dir(filePath))
+	if err != nil {
+		return fmt.Errorf("open dir for sync: %w", err)
+	}
+	defer dir.Close()
+	if err := dir.Sync(); err != nil {
+		return fmt.Errorf("fsync dir: %w", err)
+	}
+	return nil
 }
 
 // Read all JSONL entries from a file with deduplication.
