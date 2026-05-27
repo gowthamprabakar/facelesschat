@@ -109,15 +109,12 @@ func runTUI() {
 	}
 }
 
-const defaultSecret = "test-secret-change-me"
-
-func resolveSecret(store *storage.Store, onion string) string {
+func resolveSecret(store *storage.Store, onion string) (string, error) {
 	secret, err := store.SecretFor(onion)
 	if err != nil {
-		log.Printf("WARNING: no shared secret for %s, using default", onion)
-		return defaultSecret
+		return "", fmt.Errorf("no shared secret for %s — use 'add-contact %s <secret>' first", onion, onion)
 	}
-	return secret
+	return secret, nil
 }
 
 func idleTimeout() time.Duration {
@@ -221,7 +218,11 @@ func (m *model) handleSession(session *transport.Session) {
 		peerOnion = "unknown"
 	}
 	_ = m.store.InitConv(peerOnion, nil)
-	peerSecret := resolveSecret(m.store, peerOnion)
+	peerSecret, secErr := resolveSecret(m.store, peerOnion)
+	if secErr != nil {
+		m.events <- statusMsg(fmt.Sprintf("Secret error: %v", secErr))
+		return
+	}
 
 	found := false
 	for _, c := range m.contacts {
@@ -295,7 +296,11 @@ func (m *model) sendMessage(text string) {
 	m.messages = append(m.messages, stored)
 
 	go func() {
-		secret := resolveSecret(m.store, m.convWith)
+		secret, secErr := resolveSecret(m.store, m.convWith)
+		if secErr != nil {
+			m.events <- statusMsg(fmt.Sprintf("Secret error: %v", secErr))
+			return
+		}
 		session, err := m.dialer.Dial(m.ctx, m.convWith+".onion:7777", secret)
 		if err != nil {
 			m.store.AppendQueue(m.convWith, stored)
@@ -527,7 +532,11 @@ func handleDaemonSession(session *transport.Session, store *storage.Store) {
 		peerOnion = "unknown"
 	}
 	store.InitConv(peerOnion, nil)
-	peerSecret := resolveSecret(store, peerOnion)
+	peerSecret, secErr := resolveSecret(store, peerOnion)
+	if secErr != nil {
+		log.Printf("[%s] %v", peerOnion, secErr)
+		return
+	}
 
 	// After handshake, if peer is v2, drain our queue (SYNC)
 	if session.IsV2() {
@@ -854,7 +863,11 @@ func runScript() {
 			}
 			store.AppendMessage(onion, stored)
 
-			secret := resolveSecret(store, onion)
+			secret, secErr := resolveSecret(store, onion)
+		if secErr != nil {
+			fmt.Printf("ERROR no secret for %s: %v\n", onion, secErr)
+			continue
+		}
 		dialCtx, dialCancel := context.WithTimeout(ctx, 15*time.Second)
 		session, err := dialer.Dial(dialCtx, onion+".onion:7777", secret)
 		dialCancel()
@@ -908,7 +921,11 @@ func runScript() {
 				}
 				store.AppendMessage(rawOnion, storedRaw)
 
-				secret2 := resolveSecret(store, rawOnion)
+				secret2, secErr2 := resolveSecret(store, rawOnion)
+				if secErr2 != nil {
+					fmt.Printf("ERROR no secret for %s: %v\n", rawOnion, secErr2)
+					continue
+				}
 				dialCtx2, dialCancel2 := context.WithTimeout(ctx, 15*time.Second)
 				sess2, dialErr := dialer.Dial(dialCtx2, rawOnion+".onion:7777", secret2)
 				dialCancel2()

@@ -34,6 +34,8 @@ ALICE_PORT=$((46000 + RANDOM % 5000))
 BOB_SOCKS_NUM=$((56000 + RANDOM % 5000))
 BOB_PORT=$((56000 + RANDOM % 5000))
 ALICE_PROXY="127.0.0.1:$ALICE_SOCKS_NUM"
+TEST_SECRET="phase2-test-secret"
+
 
 # -------------------------------------------------------------------
 # Step 1: Start Alice and Bob daemons (both online)
@@ -78,6 +80,8 @@ sleep 15  # warm up Tor circuits
 # -------------------------------------------------------------------
 echo ""
 echo "[2] Sending ping message (establish session)..."
+echo "add-contact $BOB_ONION $TEST_SECRET"
+echo "add-contact no-tor-client $TEST_SECRET"
 echo "send $BOB_ONION ping-connectivity-test" | "$TPCHAT" script --datadir "$ALICE_DIR" --no-tor --tor-socks="$ALICE_PROXY" \
     > "$TMPDIR/ping_output.txt" 2>/dev/null
 

@@ -22,6 +22,9 @@ ALICE_DIR="$TMPDIR/alice"
 BOB_DIR="$TMPDIR/bob"
 mkdir -p "$ALICE_DIR" "$BOB_DIR"
 
+TEST_SECRET="phase2-test-secret"
+
+
 ALICE_SOCKS=$((55000 + RANDOM % 5000))
 ALICE_PORT=$((46000 + RANDOM % 5000))
 BOB_SOCKS=$((56000 + RANDOM % 5000))
@@ -65,6 +68,10 @@ kill $BOB_SETUP_PID 2>/dev/null || true
 wait $BOB_SETUP_PID 2>/dev/null || true
 pkill -f "tor.*$BOB_DIR" 2>/dev/null || true
 sleep 3
+echo "add-contact no-tor-client $TEST_SECRET" | "$TPCHAT" script --datadir "$BOB_DIR" --no-tor --tor-socks="$ALICE_PROXY" >/dev/null 2>&1 || true
+echo "  Contacts configured"
+
+
 [ -z "${BOB_ONION:-}" ] && { echo "FATAL: Could not get Bob onion"; exit 1; }
 
 # -------------------------------------------------------------------
@@ -73,7 +80,8 @@ sleep 10  # warm up Tor circuits
 # Step 3: Queue 10 messages (Bob offline), using Alice's daemon Tor
 # -------------------------------------------------------------------
 echo "[3] Queuing 10 messages (Bob offline)..."
-for i in $(seq 1 10); do
+echo "add-contact $BOB_ONION $TEST_SECRET"
+    for i in $(seq 1 10); do
     echo "send $BOB_ONION crash-test-msg-$i"
 done | "$TPCHAT" script --datadir "$ALICE_DIR" --no-tor --tor-socks="$ALICE_PROXY" \
     > "$TMPDIR/send_output.txt" 2>/dev/null

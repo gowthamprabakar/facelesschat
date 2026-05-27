@@ -32,6 +32,8 @@ mkdir -p "$ALICE_DIR"
 ALICE_SOCKS_NUM=$((55000 + RANDOM % 5000))
 ALICE_PORT=$((46000 + RANDOM % 5000))
 ALICE_PROXY="127.0.0.1:$ALICE_SOCKS_NUM"
+TEST_SECRET="phase2-test-secret"
+
 
 # -------------------------------------------------------------------
 # Step 1: Start Alice with FAST_BACKOFF
@@ -82,7 +84,7 @@ echo ""
 echo "[3] Sending message to fake peer (guaranteed unreachable)..."
 T_SEND=$(date +%s)
 {
-    echo "add-contact $FAKE_ONION test-secret"
+    echo "add-contact $FAKE_ONION $TEST_SECRET"
     echo "send $FAKE_ONION permanent-failure-test-message"
     echo "quit"
 } | "$TPCHAT" script --datadir "$ALICE_DIR" --no-tor --tor-socks="$ALICE_PROXY" \

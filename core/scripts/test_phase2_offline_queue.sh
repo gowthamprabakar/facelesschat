@@ -30,6 +30,8 @@ ALICE_DIR="$TMPDIR/alice"
 BOB_DIR="$TMPDIR/bob"
 mkdir -p "$ALICE_DIR" "$BOB_DIR"
 
+TEST_SECRET="phase2-test-secret"
+
 # Random ports to avoid conflicts with previous runs
 ALICE_SOCKS=$((55000 + RANDOM % 5000))
 ALICE_PORT=$((46000 + RANDOM % 5000))
@@ -90,6 +92,11 @@ echo "  Bob is now OFFLINE"
 
 [ -z "${BOB_ONION:-}" ] && { echo "FATAL: Could not get Bob onion"; cat "$TMPDIR/bob_setup_stderr.txt"; exit 1; }
 
+# Add contacts to Bob's store so he can decrypt incoming messages.
+# Alice's --no-tor identity is "no-tor-client".
+echo "add-contact no-tor-client $TEST_SECRET" | "$TPCHAT" script --datadir "$BOB_DIR" --no-tor --tor-socks="$ALICE_PROXY" >/dev/null 2>&1 || true
+echo "  Contacts configured"
+
 # -------------------------------------------------------------------
 # Step 3: Send 10 messages to offline Bob (using Alice's daemon Tor via --no-tor)
 # -------------------------------------------------------------------
@@ -97,9 +104,13 @@ echo ""
 echo "[3] Sending 10 messages to OFFLINE Bob..."
 T_SEND_START=$(date +%s)
 
-for i in $(seq 1 10); do
-    echo "send $BOB_ONION test1-msg-$i"
-done | "$TPCHAT" script --datadir "$ALICE_DIR" --no-tor --tor-socks="$ALICE_PROXY" \
+TEST_SECRET="phase2-test-secret"
+{
+    echo "add-contact $BOB_ONION $TEST_SECRET"
+    for i in $(seq 1 10); do
+        echo "send $BOB_ONION test1-msg-$i"
+    done
+} | "$TPCHAT" script --datadir "$ALICE_DIR" --no-tor --tor-socks="$ALICE_PROXY" \
     > "$TMPDIR/send_output.txt" 2>"$TMPDIR/send_error.txt"
 SEND_RC=$?
 

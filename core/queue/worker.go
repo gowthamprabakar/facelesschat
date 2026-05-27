@@ -271,7 +271,8 @@ func (w *Worker) tick(ctx context.Context) {
 		// Attempt delivery — open one session and SYNC all queued messages
 		secret, secErr := w.store.SecretFor(onion)
 		if secErr != nil {
-			secret = "test-secret-change-me"
+			log.Printf("Retry: %s - no shared secret, skipping", onion)
+			continue
 		}
 
 		session, err := w.dialer.Dial(ctx, dialAddr(onion), secret)
