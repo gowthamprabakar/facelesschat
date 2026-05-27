@@ -280,9 +280,6 @@ func (w *Worker) tick(ctx context.Context) {
 		// Batch deliver all queued messages in one session
 		delivered := 0
 		for _, msg := range queue {
-			if msg.NextTry > now {
-				continue
-			}
 
 			if err := session.SendMessage(msg.Body); err != nil {
 				session.Close()
