@@ -140,10 +140,17 @@ func (s *Store) ConvDir(onion string) string {
 }
 
 // InitConv creates a new conversation directory and meta file.
+// Does NOT overwrite an existing meta.json — if one already exists, leaves it intact.
 func (s *Store) InitConv(onion string, meta *ConversationMeta) error {
 	dir := s.ConvDir(onion)
 	if err := os.MkdirAll(filepath.Join(dir, "files"), 0700); err != nil {
 		return err
+	}
+
+	metaPath := filepath.Join(dir, "meta.json")
+	if _, err := os.Stat(metaPath); err == nil {
+		// Meta already exists — don't overwrite.
+		return nil
 	}
 
 	if meta == nil {
