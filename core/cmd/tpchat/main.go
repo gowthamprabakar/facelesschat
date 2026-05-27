@@ -688,9 +688,9 @@ func runScript() {
 	fs.StringVar(&dataDir, "datadir", home+"/.terminalphone", "Data directory")
 	socks := fs.Int("socks", tor.DefaultSocksPort, "Tor SOCKS5 port")
 	listenPort := fs.Int("port", tor.DefaultListenPort, "Onion service listen port")
-	fs.Parse(os.Args[2:])
 	noTor := fs.Bool("no-tor", false, "Skip Tor (use existing SOCKS proxy)")
 	torSocks := fs.String("tor-socks", "", "Use existing Tor SOCKS proxy at host:port")
+	fs.Parse(os.Args[2:])
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
