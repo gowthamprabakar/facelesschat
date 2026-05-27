@@ -69,6 +69,8 @@ wait $BOB_SETUP_PID 2>/dev/null || true
 pkill -f "tor.*$BOB_DIR" 2>/dev/null || true
 sleep 3
 echo "add-contact no-tor-client $TEST_SECRET" | "$TPCHAT" script --datadir "$BOB_DIR" --no-tor --tor-socks="$ALICE_PROXY" >/dev/null 2>&1 || true
+echo "add-contact $ALICE_ONION $TEST_SECRET" | "$TPCHAT" script --datadir "$BOB_DIR" --no-tor --tor-socks="$ALICE_PROXY" >/dev/null 2>&1 || true
+
 echo "  Contacts configured"
 
 

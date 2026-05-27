@@ -82,6 +82,8 @@ echo ""
 echo "[2] Sending ping message (establish session)..."
 echo "add-contact $BOB_ONION $TEST_SECRET"
 echo "add-contact no-tor-client $TEST_SECRET"
+echo "add-contact $ALICE_ONION $TEST_SECRET" | "$TPCHAT" script --datadir "$BOB_DIR" --no-tor --tor-socks="$ALICE_PROXY" >/dev/null 2>&1 || true
+
 echo "send $BOB_ONION ping-connectivity-test" | "$TPCHAT" script --datadir "$ALICE_DIR" --no-tor --tor-socks="$ALICE_PROXY" \
     > "$TMPDIR/ping_output.txt" 2>/dev/null
 

@@ -93,7 +93,8 @@ echo "  Bob is now OFFLINE"
 [ -z "${BOB_ONION:-}" ] && { echo "FATAL: Could not get Bob onion"; cat "$TMPDIR/bob_setup_stderr.txt"; exit 1; }
 
 # Add contacts to Bob's store so he can decrypt incoming messages.
-# Alice's --no-tor identity is "no-tor-client".
+# Messages may arrive from Alice's real onion (retry worker) or "no-tor-client" (--no-tor sends).
+echo "add-contact $ALICE_ONION $TEST_SECRET" | "$TPCHAT" script --datadir "$BOB_DIR" --no-tor --tor-socks="$ALICE_PROXY" >/dev/null 2>&1 || true
 echo "add-contact no-tor-client $TEST_SECRET" | "$TPCHAT" script --datadir "$BOB_DIR" --no-tor --tor-socks="$ALICE_PROXY" >/dev/null 2>&1 || true
 echo "  Contacts configured"
 
