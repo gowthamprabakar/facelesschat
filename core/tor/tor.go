@@ -37,10 +37,11 @@ func (s *Service) torrcContent() string { return s.torrcData }
 
 // StartConfig configures the Tor service.
 type StartConfig struct {
-	DataDir    string // Tor data directory (created if empty)
-	SocksPort  int    // SOCKS5 port (default 9050)
-	ListenPort int    // Onion service target port (default 7777)
-	OnionKey   []byte // Existing ed25519 key seed (32 bytes) for persistence; nil generates new
+	DataDir     string // Tor data directory (created if empty)
+	SocksPort   int    // SOCKS5 port (default 9050)
+	ListenPort  int    // Onion service target port (default 7777)
+	IdentityDir string // Identity directory for persistent onion keys (optional)
+	OnionKey    []byte // Existing ed25519 key seed (32 bytes) for persistence; nil generates new
 }
 
 // Start launches a Tor process and publishes an onion service.
@@ -86,6 +87,13 @@ func Start(ctx context.Context, conf *StartConfig) (*Service, error) {
 		}
 	}
 
+	// Restore persistent identity keys into Tor's hidden_service dir before starting.
+	if conf.IdentityDir != "" {
+		if err := svc.restoreIdentity(conf.IdentityDir); err != nil {
+			log.Printf("Identity restore: %v (will generate new)", err)
+		}
+	}
+
 	if err := svc.writeTorrc(); err != nil {
 		return nil, fmt.Errorf("write torrc: %w", err)
 	}
@@ -102,7 +110,92 @@ func Start(ctx context.Context, conf *StartConfig) (*Service, error) {
 		return nil, fmt.Errorf("read onion hostname: %w", err)
 	}
 
+	// Persist identity keys into identity dir so they survive Tor data wipes.
+	if conf.IdentityDir != "" {
+		if err := svc.persistIdentity(conf.IdentityDir); err != nil {
+			log.Printf("Identity persist: %v", err)
+		}
+	}
+
 	return svc, nil
+}
+
+// restoreIdentity copies persistent onion keys from identityDir into Tor's
+// hidden_service directory so Tor reuses the same .onion address.
+func (s *Service) restoreIdentity(identityDir string) error {
+	secretSrc := filepath.Join(identityDir, "onion_secret_key")
+	publicSrc := filepath.Join(identityDir, "onion_public_key")
+	hiddenDir := filepath.Join(s.dataDir, "hidden_service")
+
+	if _, err := os.Stat(secretSrc); os.IsNotExist(err) {
+		return fmt.Errorf("no persistent identity at %s", secretSrc)
+	}
+
+	if err := os.MkdirAll(hiddenDir, 0700); err != nil {
+		return err
+	}
+	os.Chmod(hiddenDir, 0700)
+
+	secretData, err := os.ReadFile(secretSrc)
+	if err != nil {
+		return fmt.Errorf("read secret key: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(hiddenDir, "hs_ed25519_secret_key"), secretData, 0600); err != nil {
+		return fmt.Errorf("write secret key: %w", err)
+	}
+
+	publicData, err := os.ReadFile(publicSrc)
+	if err != nil {
+		return fmt.Errorf("read public key: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(hiddenDir, "hs_ed25519_public_key"), publicData, 0600); err != nil {
+		return fmt.Errorf("write public key: %w", err)
+	}
+
+	// Also write the known hostname if available, so Tor doesn't regenerate.
+	hostnameFile := filepath.Join(identityDir, "my_onion")
+	if hostnameData, err := os.ReadFile(hostnameFile); err == nil {
+		os.WriteFile(filepath.Join(hiddenDir, "hostname"), hostnameData, 0600)
+	}
+
+	log.Printf("Restored persistent identity to %s", hiddenDir)
+	return nil
+}
+
+// persistIdentity copies the onion keys from Tor's hidden_service directory
+// into identityDir so they survive wiping of the Tor data directory.
+func (s *Service) persistIdentity(identityDir string) error {
+	if err := os.MkdirAll(identityDir, 0700); err != nil {
+		return err
+	}
+	os.Chmod(identityDir, 0700)
+
+	hiddenDir := filepath.Join(s.dataDir, "hidden_service")
+
+	secretData, err := os.ReadFile(filepath.Join(hiddenDir, "hs_ed25519_secret_key"))
+	if err != nil {
+		return fmt.Errorf("read Tor secret key: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(identityDir, "onion_secret_key"), secretData, 0600); err != nil {
+		return fmt.Errorf("write identity secret key: %w", err)
+	}
+
+	publicData, err := os.ReadFile(filepath.Join(hiddenDir, "hs_ed25519_public_key"))
+	if err != nil {
+		return fmt.Errorf("read Tor public key: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(identityDir, "onion_public_key"), publicData, 0600); err != nil {
+		return fmt.Errorf("write identity public key: %w", err)
+	}
+
+	// Write the .onion hostname for convenience.
+	hostname := s.onionID + ".onion"
+	if err := os.WriteFile(filepath.Join(identityDir, "my_onion"), []byte(hostname), 0600); err != nil {
+		return fmt.Errorf("write my_onion: %w", err)
+	}
+
+	log.Printf("Persisted identity to %s (%s)", identityDir, hostname)
+	return nil
 }
 
 func (s *Service) writeTorrc() error {

@@ -10,6 +10,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -41,6 +42,20 @@ func main() {
 		runCryptoDecrypt()
 	case "script":
 		runScript()
+	case "identity":
+		if len(os.Args) < 3 {
+			fmt.Fprintln(os.Stderr, "Usage: tpchat identity <export|import> [args]")
+			os.Exit(1)
+		}
+		switch os.Args[2] {
+		case "export":
+			runIdentityExport()
+		case "import":
+			runIdentityImport()
+		default:
+			fmt.Fprintf(os.Stderr, "Unknown identity subcommand: %s\n", os.Args[2])
+			os.Exit(1)
+		}
 	case "help", "-h", "--help":
 		printUsage()
 	default:
@@ -58,6 +73,8 @@ Usage:
   tpchat script           Script mode (commands from stdin)
   tpchat crypto-encrypt   Encrypt file (OpenSSL-compatible AES-256-CBC)
   tpchat crypto-decrypt   Decrypt file (OpenSSL-compatible AES-256-CBC)
+  tpchat identity export  Export onion secret key (base64 to stdout)
+  tpchat identity import  Import onion secret key from file
   tpchat help             This help
 
 Script mode commands (one per line):
@@ -153,6 +170,7 @@ func initialModel() *model {
 func (m *model) startTor() {
 	var err error
 	m.svc, err = tor.Start(m.ctx, &tor.StartConfig{
+		IdentityDir: tuiDataDir + "/identity",
 		DataDir:    tuiDataDir + "/tor",
 		SocksPort:  tuiSocks,
 		ListenPort: tuiPort,
@@ -462,6 +480,7 @@ func runDaemonCmd() {
 	}()
 
 	svc, err := tor.Start(ctx, &tor.StartConfig{
+		IdentityDir: dataDir + "/identity",
 		DataDir:    dataDir + "/tor",
 		SocksPort:  atoi(socksPort, tor.DefaultSocksPort),
 		ListenPort: atoi(listenPort, tor.DefaultListenPort),
@@ -741,6 +760,7 @@ func runScript() {
 	} else {
 		fmt.Fprintln(os.Stderr, "Starting Tor...")
 		svc, err := tor.Start(ctx, &tor.StartConfig{
+		IdentityDir: dataDir + "/identity",
 			DataDir:    dataDir + "/tor",
 			SocksPort:  *socks,
 			ListenPort: *listenPort,
@@ -962,6 +982,65 @@ func runScript() {
 	if err := scanner.Err(); err != nil {
 		fmt.Fprintf(os.Stderr, "Input error: %v\n", err)
 	}
+}
+
+// ============================================================================
+// IDENTITY EXPORT / IMPORT
+// ============================================================================
+
+func runIdentityExport() {
+	home, _ := os.UserHomeDir()
+	dataDir := home + "/.terminalphone"
+	fs := flag.NewFlagSet("identity-export", flag.ExitOnError)
+	fs.StringVar(&dataDir, "datadir", dataDir, "Data directory")
+	fs.Parse(os.Args[3:])
+
+	keyPath := filepath.Join(dataDir, "identity", "onion_secret_key")
+	keyData, err := os.ReadFile(keyPath)
+	if err != nil {
+		log.Fatalf("Read identity key: %v\n(No identity found — run 'tpchat daemon' first to create one.)", err)
+	}
+	fmt.Println(base64.StdEncoding.EncodeToString(keyData))
+}
+
+func runIdentityImport() {
+	home, _ := os.UserHomeDir()
+	dataDir := home + "/.terminalphone"
+	var force bool
+	fs := flag.NewFlagSet("identity-import", flag.ExitOnError)
+	fs.StringVar(&dataDir, "datadir", dataDir, "Data directory")
+	fs.BoolVar(&force, "force", false, "Overwrite existing identity")
+	fs.Parse(os.Args[3:])
+
+	if fs.NArg() < 1 {
+		log.Fatalf("Usage: tpchat identity import [--force] <path>\n  path: file containing base64-encoded onion secret key")
+	}
+
+	identityDir := filepath.Join(dataDir, "identity")
+	keyPath := filepath.Join(identityDir, "onion_secret_key")
+
+	if _, err := os.Stat(keyPath); err == nil && !force {
+		log.Fatalf("Identity already exists at %s. Use --force to overwrite.", keyPath)
+	}
+
+	b64Data, err := os.ReadFile(fs.Arg(0))
+	if err != nil {
+		log.Fatalf("Read import file: %v", err)
+	}
+
+	keyData, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(b64Data)))
+	if err != nil {
+		log.Fatalf("Decode base64: %v", err)
+	}
+
+	if err := os.MkdirAll(identityDir, 0700); err != nil {
+		log.Fatalf("Create identity dir: %v", err)
+	}
+	if err := os.WriteFile(keyPath, keyData, 0600); err != nil {
+		log.Fatalf("Write identity key: %v", err)
+	}
+
+	fmt.Printf("Identity imported to %s\n", keyPath)
 }
 
 // ============================================================================
