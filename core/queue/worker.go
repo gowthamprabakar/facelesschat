@@ -226,7 +226,11 @@ func NewWorker(store *storage.Store, dialer *transport.Dialer, secret string) *W
 
 // Run starts the retry worker. Blocks until ctx is cancelled.
 func (w *Worker) Run(ctx context.Context) {
-	ticker := time.NewTicker(TickInterval)
+	interval := TickInterval
+	if fastBackoff {
+		interval = 1 * time.Second
+	}
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
 	for {
