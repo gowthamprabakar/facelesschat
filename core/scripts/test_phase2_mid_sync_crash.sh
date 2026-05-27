@@ -68,6 +68,8 @@ sleep 3
 [ -z "${BOB_ONION:-}" ] && { echo "FATAL: Could not get Bob onion"; exit 1; }
 
 # -------------------------------------------------------------------
+sleep 10  # warm up Tor circuits
+
 # Step 3: Queue 10 messages (Bob offline), using Alice's daemon Tor
 # -------------------------------------------------------------------
 echo "[3] Queuing 10 messages (Bob offline)..."

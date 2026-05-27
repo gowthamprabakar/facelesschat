@@ -72,6 +72,8 @@ done
 # ALICE_PROXY used
 
 # -------------------------------------------------------------------
+sleep 15  # warm up Tor circuits
+
 # Step 2: Send a small ping to establish the session
 # -------------------------------------------------------------------
 echo ""
