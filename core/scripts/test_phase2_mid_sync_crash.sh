@@ -82,10 +82,12 @@ sleep 10  # warm up Tor circuits
 # Step 3: Queue 10 messages (Bob offline), using Alice's daemon Tor
 # -------------------------------------------------------------------
 echo "[3] Queuing 10 messages (Bob offline)..."
-echo "add-contact $BOB_ONION $TEST_SECRET"
+{
+    echo "add-contact $BOB_ONION $TEST_SECRET"
     for i in $(seq 1 10); do
-    echo "send $BOB_ONION crash-test-msg-$i"
-done | "$TPCHAT" script --datadir "$ALICE_DIR" --no-tor --tor-socks="$ALICE_PROXY" \
+        echo "send $BOB_ONION crash-test-msg-$i"
+    done
+} | "$TPCHAT" script --datadir "$ALICE_DIR" --no-tor --tor-socks="$ALICE_PROXY" \
     > "$TMPDIR/send_output.txt" 2>/dev/null
 
 QUEUE=$(find "$ALICE_DIR/conv" -name "queue.jsonl" 2>/dev/null | head -1)

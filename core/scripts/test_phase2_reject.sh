@@ -79,10 +79,15 @@ sleep 15  # warm up Tor circuits
 # Step 2: Send a small ping to establish the session
 # -------------------------------------------------------------------
 echo ""
-echo "[2] Sending ping message (establish session)..."
-echo "add-contact $BOB_ONION $TEST_SECRET"
-echo "add-contact no-tor-client $TEST_SECRET"
+echo "[2] Setting up contacts and sending ping..."
+# Add contacts to Alice's store
+{
+    echo "add-contact $BOB_ONION $TEST_SECRET"
+    echo "quit"
+} | "$TPCHAT" script --datadir "$ALICE_DIR" --no-tor --tor-socks="$ALICE_PROXY" >/dev/null 2>&1 || true
+# Add contacts to Bob's store (messages may arrive from Alice's real onion or no-tor-client)
 echo "add-contact $ALICE_ONION $TEST_SECRET" | "$TPCHAT" script --datadir "$BOB_DIR" --no-tor --tor-socks="$ALICE_PROXY" >/dev/null 2>&1 || true
+echo "add-contact no-tor-client $TEST_SECRET" | "$TPCHAT" script --datadir "$BOB_DIR" --no-tor --tor-socks="$ALICE_PROXY" >/dev/null 2>&1 || true
 
 echo "send $BOB_ONION ping-connectivity-test" | "$TPCHAT" script --datadir "$ALICE_DIR" --no-tor --tor-socks="$ALICE_PROXY" \
     > "$TMPDIR/ping_output.txt" 2>/dev/null
