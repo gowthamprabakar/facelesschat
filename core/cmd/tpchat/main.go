@@ -689,22 +689,11 @@ func runScript() {
 	socks := fs.Int("socks", tor.DefaultSocksPort, "Tor SOCKS5 port")
 	listenPort := fs.Int("port", tor.DefaultListenPort, "Onion service listen port")
 	fs.Parse(os.Args[2:])
+	noTor := fs.Bool("no-tor", false, "Skip Tor (use existing SOCKS proxy)")
+	torSocks := fs.String("tor-socks", "", "Use existing Tor SOCKS proxy at host:port")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-
-	// Start Tor
-	fmt.Fprintln(os.Stderr, "Starting Tor...")
-	svc, err := tor.Start(ctx, &tor.StartConfig{
-		DataDir:    dataDir + "/tor",
-		SocksPort:  *socks,
-		ListenPort: *listenPort,
-	})
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Tor error: %v\n", err)
-		os.Exit(1)
-	}
-	defer svc.Stop()
 
 	store, err := storage.NewStore(dataDir)
 	if err != nil {
@@ -712,29 +701,53 @@ func runScript() {
 		os.Exit(1)
 	}
 
-	ln, err := transport.StartListener(svc, *listenPort, svc.OnionID(), defaultCipher, false, defaultSecret)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Listener error: %v\n", err)
-		os.Exit(1)
-	}
-	defer ln.Close()
+	var myOnion string
+	var dialer *transport.Dialer
 
-	dialer := transport.NewDialer(svc, svc.OnionID(), defaultCipher, false)
-
-	// Start retry worker
-	rw := queue.NewWorker(store, dialer, defaultSecret)
-	go rw.Run(ctx)
-
-	// Accept goroutine
-	go func() {
-		for {
-			session, err := ln.Accept(ctx)
-			if err != nil {
-				return
-			}
-			go handleDaemonSession(session, store)
+	if *noTor || *torSocks != "" {
+		proxyAddr := *torSocks
+		if proxyAddr == "" {
+			proxyAddr = fmt.Sprintf("127.0.0.1:%d", *socks)
 		}
-	}()
+		myOnion = "no-tor-client"
+		dialer = transport.NewDialerFromSOCKS(proxyAddr, myOnion, defaultCipher, false)
+		fmt.Fprintf(os.Stderr, "Using existing Tor SOCKS at %s (no local Tor)\n", proxyAddr)
+	} else {
+		fmt.Fprintln(os.Stderr, "Starting Tor...")
+		svc, err := tor.Start(ctx, &tor.StartConfig{
+			DataDir:    dataDir + "/tor",
+			SocksPort:  *socks,
+			ListenPort: *listenPort,
+		})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Tor error: %v\n", err)
+			os.Exit(1)
+		}
+		defer svc.Stop()
+
+		myOnion = svc.OnionID()
+		dialer = transport.NewDialer(svc, myOnion, defaultCipher, false)
+
+		ln, err := transport.StartListener(svc, *listenPort, myOnion, defaultCipher, false, defaultSecret)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Listener error: %v\n", err)
+			os.Exit(1)
+		}
+		defer ln.Close()
+
+		rw := queue.NewWorker(store, dialer, defaultSecret)
+		go rw.Run(ctx)
+
+		go func() {
+			for {
+				session, err := ln.Accept(ctx)
+				if err != nil {
+					return
+				}
+				go handleDaemonSession(session, store)
+			}
+		}()
+	}
 
 	scanner := bufio.NewScanner(os.Stdin)
 	for scanner.Scan() {
@@ -750,8 +763,8 @@ func runScript() {
 
 		switch parts[0] {
 		case "listen":
-			fmt.Printf("ONION %s.onion\n", svc.OnionID())
-			fmt.Fprintf(os.Stderr, "Onion: %s.onion:7777\n", svc.OnionID())
+			fmt.Printf("ONION %s.onion\n", myOnion)
+			fmt.Fprintf(os.Stderr, "Onion: %s.onion:7777\n", myOnion)
 
 		case "add-contact":
 			if len(parts) < 3 {
@@ -822,6 +835,66 @@ func runScript() {
 				fmt.Printf("SENT %s (no ACK: %v)\n", msgID, ackErr)
 			}
 			session.Close()
+
+			case "send-raw":
+				if len(parts) < 3 {
+					fmt.Println("ERROR usage: send-raw <onion> <b64payload>")
+					continue
+				}
+				rawOnion := strings.TrimSuffix(parts[1], ".onion")
+				b64Payload := parts[2]
+				nowRaw := time.Now().UnixMilli()
+				msgIDRaw := fmt.Sprintf("%x", nowRaw)
+
+				store.InitConv(rawOnion, nil)
+				storedRaw := &storage.Message{
+					ID:     msgIDRaw,
+					Dir:    "out",
+					Type:   "text",
+					Body:   "[raw-payload]",
+					TS:     nowRaw,
+					Status: storage.StatusPending,
+				}
+				store.AppendMessage(rawOnion, storedRaw)
+
+				dialCtx2, dialCancel2 := context.WithTimeout(ctx, 15*time.Second)
+				sess2, dialErr := dialer.Dial(dialCtx2, rawOnion+".onion:7777", defaultSecret)
+				dialCancel2()
+				if dialErr != nil {
+					store.AppendQueue(rawOnion, storedRaw)
+					fmt.Printf("QUEUED %s (peer offline): %v\n", msgIDRaw, dialErr)
+					continue
+				}
+				rawMsg := protocol.NewMessage(protocol.TypeMSG, b64Payload)
+				if err := sess2.WriteMessage(rawMsg); err != nil {
+					fmt.Printf("FAIL %s send-raw error: %v\n", msgIDRaw, err)
+					sess2.Close()
+					continue
+				}
+				sess2.SetReadDeadline(time.Now().Add(15 * time.Second))
+				respMsg, respErr := sess2.Recv()
+				if respErr == nil && respMsg != nil {
+					switch respMsg.Type {
+					case protocol.TypeACK:
+						storedRaw.Status = storage.StatusDelivered
+						store.AppendMessage(rawOnion, storedRaw)
+						fmt.Printf("DELIVERED %s\n", msgIDRaw)
+					case protocol.TypeReject:
+						reason := "unknown"
+						if len(respMsg.Fields) >= 2 {
+							reason = respMsg.Fields[1]
+						}
+						storedRaw.Status = storage.StatusFailed
+						storedRaw.Body = "REJECT: " + reason
+						store.AppendMessage(rawOnion, storedRaw)
+						fmt.Printf("REJECTED %s reason=%s\n", msgIDRaw, reason)
+					default:
+						fmt.Printf("SENT %s (unexpected response: %s)\n", msgIDRaw, respMsg.Type)
+					}
+				} else {
+					fmt.Printf("SENT %s (no response: %v)\n", msgIDRaw, respErr)
+				}
+				sess2.Close()
 
 		case "dump-log":
 			if len(parts) < 2 {

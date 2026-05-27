@@ -1,90 +1,181 @@
 #!/bin/bash
-# Phase 2 Checkpoint 4 — Permanent failure after 14 attempts (code verification)
-set -euo pipefail
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
-SRC_DIR="${SCRIPT_DIR}/.."
+# Phase 2 Test 4 — Permanent failure after 14 attempts (behavioral test)
+# Uses TPCHAT_FAST_BACKOFF=1 to run the full retry-to-failure path in ~60s.
+# Portable: works on macOS (zsh/bash) and Linux.
+set -u
+
+TPCHAT="$(cd "$(dirname "$0")" && pwd -P)/../tpchat"
+TMPDIR=$(mktemp -d /tmp/tp_p2t4.XXXXXX)
 PASS=1
+FAILED_ASSERT=""
 
-echo "=== Phase 2 Checkpoint 4: Permanent Failure (14 attempts) ==="
+cleanup() {
+    echo "CLEANUP: killing processes..."
+    pkill -f "tor.*$TMPDIR" 2>/dev/null || true
+    pkill -f "tpchat.*$TMPDIR" 2>/dev/null || true
+    sleep 2
+    rm -rf "$TMPDIR"
+}
+trap cleanup EXIT
 
-# Verify MaxRetryAttempts constant
-if grep -q "MaxRetryAttempts.*=.*14" "$SRC_DIR/queue/worker.go" 2>/dev/null; then
-    echo "  ✓ MaxRetryAttempts = 14"
-else
-    echo "  ✗ MaxRetryAttempts not found"
-    PASS=0
-fi
+pkill -9 -f "tor -f /tmp/tp_p2t4" 2>/dev/null || true
+pkill -9 -f "tpchat.*/tmp/tp_p2t4" 2>/dev/null || true
+sleep 2
 
-# Verify backoff schedule
-if grep -q "60 \* time.Second" "$SRC_DIR/queue/worker.go" 2>/dev/null; then
-    echo "  ✓ Backoff attempt 1: 60s"
-else
-    echo "  ✗ Backoff 60s missing"
-    PASS=0
-fi
+echo "=============================================="
+echo "Phase 2 Test 4: Permanent Failure (14 attempts)"
+echo "=============================================="
 
-if grep -q "5 \* time.Minute" "$SRC_DIR/queue/worker.go" 2>/dev/null; then
-    echo "  ✓ Backoff attempt 2: 5m"
-else
-    echo "  ✗ Backoff 5m missing"
-    PASS=0
-fi
+ALICE_DIR="$TMPDIR/alice"
+mkdir -p "$ALICE_DIR"
 
-if grep -q "15 \* time.Minute" "$SRC_DIR/queue/worker.go" 2>/dev/null; then
-    echo "  ✓ Backoff attempt 3: 15m"
-else
-    echo "  ✗ Backoff 15m missing"
-    PASS=0
-fi
-
-if grep -q "1 \* time.Hour" "$SRC_DIR/queue/worker.go" 2>/dev/null; then
-    echo "  ✓ Backoff attempt 4: 1h"
-else
-    echo "  ✗ Backoff 1h missing"
-    PASS=0
-fi
-
-if grep -q "6 \* time.Hour" "$SRC_DIR/queue/worker.go" 2>/dev/null; then
-    echo "  ✓ Backoff attempt 5: 6h"
-else
-    echo "  ✗ Backoff 6h missing"
-    PASS=0
-fi
-
-if grep -q "24 \* time.Hour" "$SRC_DIR/queue/worker.go" 2>/dev/null; then
-    echo "  ✓ Backoff attempt 6+: 24h"
-else
-    echo "  ✗ Backoff 24h missing"
-    PASS=0
-fi
-
-# Verify scheduleRetry handles attempt >= 14
-if grep -q "StatusFailed\|StatusFailed\|failed" "$SRC_DIR/queue/worker.go" 2>/dev/null; then
-    echo "  ✓ Permanent failure at attempt 14 (StatusFailed)"
-else
-    echo "  ✗ No StatusFailed handling"
-    PASS=0
-fi
-
-# Verify queue removal on failure
-if grep -q "RemoveFromQueue" "$SRC_DIR/queue/worker.go" 2>/dev/null; then
-    echo "  ✓ Queue removal on permanent failure"
-else
-    echo "  ✗ Queue removal missing"
-    PASS=0
-fi
-
-# Summary: backoff schedule
+# -------------------------------------------------------------------
+# Step 1: Start Alice with FAST_BACKOFF
+# -------------------------------------------------------------------
 echo ""
-echo "  Backoff schedule:"
-echo "    attempt  1 →  60s       (  1 minute)"
-echo "    attempt  2 →   5m       (  5 minutes)"
-echo "    attempt  3 →  15m       ( 15 minutes)"
-echo "    attempt  4 →   1h       (  1 hour)"
-echo "    attempt  5 →   6h       (  6 hours)"
-echo "    attempt  6 →  24h       ( 24 hours)"
-echo "    ..."
-echo "    attempt 14 → StatusFailed (stopped, ~7 days total)"
+echo "[1] Starting Alice daemon with TPCHAT_FAST_BACKOFF=1..."
+TPCHAT_FAST_BACKOFF=1 "$TPCHAT" daemon --datadir "$ALICE_DIR" --socks=65000 --port=46000 \
+    > "$TMPDIR/alice.log" 2>&1 &
+ALICE_DPID=$!
 
-[ $PASS -eq 1 ] && echo "=== CHECKPOINT 4 PASSED ===" || echo "=== CHECKPOINT 4 FAILED ==="
+ALICE_ONION=""
+for i in $(seq 1 120); do
+    sleep 2
+    if grep -q "Daemon ready" "$TMPDIR/alice.log" 2>/dev/null; then
+        ALICE_ONION=$(grep "Daemon ready" "$TMPDIR/alice.log" | head -1 | awk '{print $NF}' | sed 's/\.onion.*//')
+        echo "  Alice: $ALICE_ONION"
+        break
+    fi
+done
+[ -z "${ALICE_ONION:-}" ] && { echo "FATAL: Alice not ready"; exit 1; }
+
+# Verify fast backoff warning is logged
+if grep -q "TPCHAT_FAST_BACKOFF" "$TMPDIR/alice.log" 2>/dev/null; then
+    echo "  PASS: Fast backoff warning logged"
+else
+    echo "  NOTE: Fast backoff warning not found in log (may be in stderr)"
+fi
+
+ALICE_SOCKS="127.0.0.1:65000"
+
+# -------------------------------------------------------------------
+# Step 2: Generate a fake v3 onion address (56 random base32 chars)
+# -------------------------------------------------------------------
+echo ""
+echo "[2] Generating fake unreachable onion address..."
+FAKE_ONION=$(python3 -c "
+import random, string
+b32 = 'abcdefghijklmnopqrstuvwxyz234567'
+onion = ''.join(random.choice(b32) for _ in range(56))
+print(onion)
+")
+echo "  Fake onion: $FAKE_ONION.onion"
+
+# -------------------------------------------------------------------
+# Step 3: Add fake contact and send message
+# -------------------------------------------------------------------
+echo ""
+echo "[3] Sending message to fake peer (guaranteed unreachable)..."
+T_SEND=$(date +%s)
+{
+    echo "add-contact $FAKE_ONION test-secret"
+    echo "send $FAKE_ONION permanent-failure-test-message"
+    echo "quit"
+} | "$TPCHAT" script --datadir "$ALICE_DIR" --no-tor --tor-socks="$ALICE_SOCKS" \
+    > "$TMPDIR/send_output.txt" 2>/dev/null
+
+echo "  Send result:"
+cat "$TMPDIR/send_output.txt" | head -5
+
+# -------------------------------------------------------------------
+# Step 4: Wait for all 14 retry attempts
+# -------------------------------------------------------------------
+echo ""
+echo "[4] Waiting for retry worker to exhaust 14 attempts (fast backoff)..."
+echo "  Backoff: 1s, 2s, 3s, 4s, 5s, 6s×9 = ~60s total"
+# 14 attempts at 1-6s intervals = about 1+2+3+4+5+6*9 = 69s
+# Add headroom: wait 90s
+sleep 90
+
+# -------------------------------------------------------------------
+# Step 5: Check Alice's messages.jsonl for status:failed
+# -------------------------------------------------------------------
+echo ""
+echo "[5] Checking for permanent failure..."
+ALICE_MSGS=$(find "$ALICE_DIR/conv" -name "messages.jsonl" 2>/dev/null | head -1)
+if [ -n "${ALICE_MSGS:-}" ] && [ -f "$ALICE_MSGS" ]; then
+    echo "  Alice messages.jsonl:"
+    cat "$ALICE_MSGS"
+
+    FAILED_COUNT=$(grep -c '"status":"failed"' "$ALICE_MSGS" 2>/dev/null || echo 0)
+    if [ "$FAILED_COUNT" -ge 1 ]; then
+        echo "  PASS: Message marked status:failed"
+    else
+        echo "  FAIL: No failed message found"
+        PASS=0; FAILED_ASSERT="$FAILED_ASSERT status-failed"
+    fi
+else
+    echo "  FAIL: Alice messages.jsonl not found"
+    PASS=0; FAILED_ASSERT="$FAILED_ASSERT alice-msgs-exist"
+fi
+
+# -------------------------------------------------------------------
+# Step 6: Check queue.jsonl is empty (failed messages removed)
+# -------------------------------------------------------------------
+echo ""
+echo "[6] Checking queue.jsonl is empty..."
+ALICE_QUEUE=$(find "$ALICE_DIR/conv" -name "queue.jsonl" 2>/dev/null | head -1)
+if [ -n "${ALICE_QUEUE:-}" ] && [ -f "$ALICE_QUEUE" ]; then
+    QUEUE_LINES=$(wc -l < "$ALICE_QUEUE" | tr -d ' ')
+    if [ "$QUEUE_LINES" -eq 0 ]; then
+        echo "  PASS: Queue is empty (failed message removed)"
+    else
+        echo "  FAIL: Queue still has $QUEUE_LINES entries"
+        cat "$ALICE_QUEUE"
+        PASS=0; FAILED_ASSERT="$FAILED_ASSERT queue-empty"
+    fi
+else
+    echo "  PASS: No queue file (all messages resolved)"
+fi
+
+# -------------------------------------------------------------------
+# Step 7: Check daemon log for failure events
+# -------------------------------------------------------------------
+echo ""
+echo "[7] Checking daemon log for failure event..."
+FAILURE_LOG=$(grep -c "permanently failed\|StatusFailed\|attempt 14\|14 attempts" "$TMPDIR/alice.log" 2>/dev/null || echo 0)
+RETRY_COUNT=$(grep -c "Retry:" "$TMPDIR/alice.log" 2>/dev/null || echo 0)
+
+echo "  Retry: lines in log: $RETRY_COUNT"
+if [ "$RETRY_COUNT" -ge 5 ]; then
+    echo "  PASS: Multiple retry attempts logged"
+else
+    echo "  FAIL: Too few retry attempts logged ($RETRY_COUNT)"
+    PASS=0; FAILED_ASSERT="$FAILED_ASSERT retry-count"
+fi
+
+if grep -q "permanently failed" "$TMPDIR/alice.log" 2>/dev/null; then
+    echo "  PASS: Permanent failure event logged"
+    grep "permanently failed" "$TMPDIR/alice.log" | tail -3
+else
+    echo "  FAIL: No 'permanently failed' log entry"
+    # Check if we at least got close to attempt 14
+    MAX_ATTEMPT=$(grep -o 'attempt [0-9]*' "$TMPDIR/alice.log" 2>/dev/null | sed 's/attempt //' | sort -n | tail -1)
+    echo "  Max attempt reached: ${MAX_ATTEMPT:-0}"
+    PASS=0; FAILED_ASSERT="$FAILED_ASSERT failure-event"
+fi
+
+# -------------------------------------------------------------------
+echo ""
+echo "=== Alice daemon log (last 20 lines) ==="
+tail -20 "$TMPDIR/alice.log" 2>/dev/null || echo "(not found)"
+
+echo ""
+echo "=============================================="
+if [ $PASS -eq 1 ]; then
+    echo "TEST 4 PASSED"
+else
+    echo "TEST 4 FAILED — assertions failed: $FAILED_ASSERT"
+fi
+echo "=============================================="
 exit $(( 1 - PASS ))

@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"strings"
 	"sync"
 	"time"
 
@@ -273,13 +274,14 @@ func (l *Listener) Close() error {
 
 // Dialer creates outgoing sessions to peers.
 type Dialer struct {
-	svc     *tor.Service
-	myOnion string
-	cipher  string
-	hmac    bool
+	svc        *tor.Service
+	socksProxy string // direct SOCKS5 proxy address (bypasses svc when set)
+	myOnion    string
+	cipher     string
+	hmac       bool
 }
 
-// NewDialer creates a new Dialer.
+// NewDialer creates a new Dialer backed by a Tor service.
 func NewDialer(svc *tor.Service, myOnion, cipher string, hmacEnabled bool) *Dialer {
 	return &Dialer{
 		svc:     svc,
@@ -289,9 +291,33 @@ func NewDialer(svc *tor.Service, myOnion, cipher string, hmacEnabled bool) *Dial
 	}
 }
 
+// NewDialerFromSOCKS creates a Dialer that connects through an existing
+// SOCKS5 proxy (e.g. a daemon's already-running Tor). No Tor process is started.
+// This is intended for testing and CLI-client usage alongside a daemon.
+func NewDialerFromSOCKS(socksProxy, myOnion, cipher string, hmacEnabled bool) *Dialer {
+	return &Dialer{
+		socksProxy: socksProxy,
+		myOnion:    myOnion,
+		cipher:     cipher,
+		hmac:       hmacEnabled,
+	}
+}
+
 // Dial connects to a peer's onion address and performs the handshake.
 func (d *Dialer) Dial(ctx context.Context, onionAddr, secret string) (*Session, error) {
-	conn, err := d.svc.Dial(ctx, onionAddr)
+	// Backstop: detect double .onion bug at the dial boundary.
+	if strings.Contains(onionAddr, ".onion.onion") {
+		log.Printf("ERROR: double .onion in dial address %q — bug in caller, stripping to single", onionAddr)
+		onionAddr = strings.ReplaceAll(onionAddr, ".onion.onion", ".onion")
+	}
+
+	var conn net.Conn
+	var err error
+	if d.socksProxy != "" {
+		conn, err = tor.DialSOCKS(ctx, d.socksProxy, onionAddr)
+	} else {
+		conn, err = d.svc.Dial(ctx, onionAddr)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("dial: %w", err)
 	}

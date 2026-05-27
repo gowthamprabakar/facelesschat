@@ -7,6 +7,8 @@ import (
 	"encoding/base64"
 	"fmt"
 	"log"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/terminalphone-chat/core/crypto"
@@ -21,8 +23,37 @@ const (
 	MaxRetryAttempts = 14
 )
 
+// fastBackoff is set when TPCHAT_FAST_BACKOFF=1 in the environment.
+// It overrides the backoff schedule to 1s–6s intervals so tests
+// can exercise the full retry-to-failure path in ~60 seconds.
+// This MUST NOT be set in production.
+var fastBackoff bool
+
+func init() {
+	if os.Getenv("TPCHAT_FAST_BACKOFF") == "1" {
+		fastBackoff = true
+		log.Printf("WARNING: TPCHAT_FAST_BACKOFF=1 — retry backoff reduced to seconds (TEST ONLY)")
+	}
+}
+
 // Backoff returns the retry delay for a given attempt number (1-indexed).
 func Backoff(attempts int) time.Duration {
+	if fastBackoff {
+		switch {
+		case attempts <= 1:
+			return 1 * time.Second
+		case attempts <= 2:
+			return 2 * time.Second
+		case attempts <= 3:
+			return 3 * time.Second
+		case attempts <= 4:
+			return 4 * time.Second
+		case attempts <= 5:
+			return 5 * time.Second
+		default:
+			return 6 * time.Second
+		}
+	}
 	switch attempts {
 	case 1:
 		return 60 * time.Second
@@ -167,11 +198,25 @@ func HandleIncomingSync(syncMsg *protocol.Message, store *storage.Store, secret 
 	return msg, nil
 }
 
+// Canonical onion form: directory names from ListConvs() already include
+// the ".onion" suffix (added by sanitizeOnion in storage). Dial sites
+// must NOT append ".onion" a second time.
+
 // Worker runs the retry loop, attempting to deliver queued messages.
 type Worker struct {
 	store  *storage.Store
 	dialer *transport.Dialer
 	secret string
+}
+
+// dialAddr builds a dial address from a canonical onion (already has .onion).
+// Backstop: if the onion already ends with .onion.onion, log loudly and strip.
+func dialAddr(onion string) string {
+	if strings.Contains(onion, ".onion.onion") {
+		log.Printf("ERROR: double .onion in address %q — stripping to single", onion)
+		onion = strings.ReplaceAll(onion, ".onion.onion", ".onion")
+	}
+	return onion + ":7777"
 }
 
 // NewWorker creates a new retry Worker.
@@ -221,7 +266,7 @@ func (w *Worker) tick(ctx context.Context) {
 		}
 
 		// Attempt delivery — open one session and SYNC all queued messages
-		session, err := w.dialer.Dial(ctx, onion+".onion:7777", w.secret)
+		session, err := w.dialer.Dial(ctx, dialAddr(onion), w.secret)
 		if err != nil {
 			for _, msg := range queue {
 				if msg.NextTry <= now {

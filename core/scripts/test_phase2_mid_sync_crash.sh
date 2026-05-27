@@ -1,93 +1,227 @@
 #!/bin/bash
 # Phase 2 Checkpoint 2 — Mid-SYNC crash recovery
-# Queue survives SIGKILL, messages redeliver on restart
-set -euo pipefail
+# Queue survives SIGKILL, messages redeliver on restart.
+# Portable: works on macOS (zsh/bash) and Linux.
+set -u
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
 TPCHAT="${SCRIPT_DIR}/../tpchat"
-TMPDIR=$(mktemp -d /tmp/tp_p2c.XXXXXX)
+TMPDIR=$(mktemp -d /tmp/tp_p2t2.XXXXXX)
 PASS=1
 
-cleanup() { pkill -9 -f "tor -f" 2>/dev/null; pkill -9 tpchat 2>/dev/null; sleep 2; rm -rf "$TMPDIR"; }
+cleanup() { pkill -9 -f "tor.*$TMPDIR" 2>/dev/null; pkill -9 -f "tpchat.*$TMPDIR" 2>/dev/null; sleep 2; rm -rf "$TMPDIR"; }
 trap cleanup EXIT
+
+pkill -9 -f "tor -f /tmp/tp_p2t2" 2>/dev/null || true
+pkill -9 -f "tpchat.*/tmp/tp_p2t2" 2>/dev/null || true
+sleep 2
 
 echo "=== Phase 2 Checkpoint 2: Crash Recovery ==="
 
-# Start Alice daemon
-echo "[1] Starting Alice..."
-"$TPCHAT" daemon --datadir "$TMPDIR/alice" --socks=62000 --port=42111 > "$TMPDIR/alice.log" 2>&1 &
-for i in $(seq 1 60); do
-    sleep 2
-    ALICE_ONION=$(grep "Daemon ready" "$TMPDIR/alice.log" 2>/dev/null | head -1 | awk '{print $NF}' | sed 's/\.onion.*//')
-    [ -n "$ALICE_ONION" ] && { echo "  Alice: $ALICE_ONION"; break; }
-done
+ALICE_DIR="$TMPDIR/alice"
+BOB_DIR="$TMPDIR/bob"
+mkdir -p "$ALICE_DIR" "$BOB_DIR"
 
-# Get Bob onion
+# -------------------------------------------------------------------
+# Step 1: Start Alice daemon
+# -------------------------------------------------------------------
+echo "[1] Starting Alice daemon..."
+"$TPCHAT" daemon --datadir "$ALICE_DIR" --socks=62000 --port=42111 > "$TMPDIR/alice1.log" 2>&1 &
+ALICE_DPID=$!
+
+ALICE_ONION=""
+for i in $(seq 1 120); do
+    sleep 2
+    ALICE_ONION=$(grep "Daemon ready" "$TMPDIR/alice1.log" 2>/dev/null | head -1 | awk '{print $NF}' | sed 's/\.onion.*//')
+    if [ -n "$ALICE_ONION" ]; then echo "  Alice: $ALICE_ONION"; break; fi
+    kill -0 $ALICE_DPID 2>/dev/null || { echo "  FATAL: Alice died"; cat "$TMPDIR/alice1.log"; exit 1; }
+done
+[ -z "${ALICE_ONION:-}" ] && { echo "FATAL: Alice not ready"; cat "$TMPDIR/alice1.log"; exit 1; }
+
+ALICE_SOCKS="127.0.0.1:62000"
+
+# -------------------------------------------------------------------
+# Step 2: Get Bob onion (brief online, then offline)
+# -------------------------------------------------------------------
 echo "[2] Getting Bob onion..."
-"$TPCHAT" script --datadir "$TMPDIR/bob" --socks=62001 --port=52111 > "$TMPDIR/bob_setup.txt" 2>"$TMPDIR/bob_setup_err.txt" &
-BOB_SETUP=$!
-for i in $(seq 1 60); do
+BOB_ONION=""
+{ echo "listen"; echo "quit"; } | "$TPCHAT" script --datadir "$BOB_DIR" --socks=62001 --port=52111 \
+    > "$TMPDIR/bob_setup_stdout.txt" 2>"$TMPDIR/bob_setup_stderr.txt" &
+BOB_SETUP_PID=$!
+
+for i in $(seq 1 120); do
     sleep 2
-    BOB_ONION=$(grep "Onion:" "$TMPDIR/bob_setup_err.txt" 2>/dev/null | tail -1 | awk '{print $2}' | sed 's/\.onion.*//')
-    [ -n "$BOB_ONION" ] && { echo "  Bob: $BOB_ONION"; break; }
+    BOB_ONION=$(grep "Onion:" "$TMPDIR/bob_setup_stderr.txt" 2>/dev/null | tail -1 | awk '{print $2}' | sed 's/\.onion.*//' | sed 's/:.*//')
+    if [ -n "$BOB_ONION" ]; then echo "  Bob: $BOB_ONION"; break; fi
+    kill -0 $BOB_SETUP_PID 2>/dev/null || break
 done
-kill $BOB_SETUP 2>/dev/null; wait $BOB_SETUP 2>/dev/null || true
+kill $BOB_SETUP_PID 2>/dev/null || true
+wait $BOB_SETUP_PID 2>/dev/null || true
+pkill -f "tor.*$BOB_DIR" 2>/dev/null || true
+sleep 3
+[ -z "${BOB_ONION:-}" ] && { echo "FATAL: Could not get Bob onion"; exit 1; }
 
-# Queue 5 messages
-echo "[3] Queuing 5 messages (Bob offline)..."
-for i in 1 2 3 4 5; do
-    echo "send $BOB_ONION crash-test-msg-$i" | "$TPCHAT" script --datadir "$TMPDIR/alice" --socks=62002 --port=42112 >/dev/null 2>&1 &
-done
-sleep 8
+# -------------------------------------------------------------------
+# Step 3: Queue 10 messages (Bob offline), using Alice's daemon Tor
+# -------------------------------------------------------------------
+echo "[3] Queuing 10 messages (Bob offline)..."
+for i in $(seq 1 10); do
+    echo "send $BOB_ONION crash-test-msg-$i"
+done | "$TPCHAT" script --datadir "$ALICE_DIR" --no-tor --tor-socks="$ALICE_SOCKS" \
+    > "$TMPDIR/send_output.txt" 2>/dev/null
 
-# Verify queue exists with entries
-QUEUE="$TMPDIR/alice/conv/$BOB_ONION.onion/queue.jsonl"
+QUEUE=$(find "$ALICE_DIR/conv" -name "queue.jsonl" 2>/dev/null | head -1)
 QUEUE_BEFORE=$(wc -l < "$QUEUE" 2>/dev/null | tr -d ' ' || echo 0)
 echo "  Queue before crash: $QUEUE_BEFORE entries"
-[ "$QUEUE_BEFORE" -ge 3 ] && echo "  ✓ Queue populated" || { echo "  ✗ Not enough queued messages"; PASS=0; }
+[ "$QUEUE_BEFORE" -ge 5 ] && echo "  PASS: Queue populated ($QUEUE_BEFORE)" || { echo "  FAIL: Not enough queued messages ($QUEUE_BEFORE)"; PASS=0; }
 
-# SIGKILL Alice
+# -------------------------------------------------------------------
+# Step 4: SIGKILL Alice (simulate crash)
+# -------------------------------------------------------------------
 echo "[4] SIGKILL Alice (simulating crash)..."
-kill -9 $(cat "$TMPDIR/alice/tor/tor.pid" 2>/dev/null || echo 0) 2>/dev/null || true
-kill -9 $(pgrep -f "tpchat daemon.*$TMPDIR/alice" 2>/dev/null || echo 0) 2>/dev/null || true
-sleep 5
+ALICE_TOR_PID=$(ps aux | grep "tor.*$ALICE_DIR" | grep -v grep | awk '{print $2}' | head -1)
+kill -9 $ALICE_DPID 2>/dev/null || true
+kill -9 $ALICE_TOR_PID 2>/dev/null || true
+sleep 3
 
-# Verify queue survived
-QUEUE_AFTER=$(wc -l < "$QUEUE" 2>/dev/null | tr -d ' ' || echo 0)
-echo "  Queue after crash: $QUEUE_AFTER entries"
-[ "$QUEUE_AFTER" -ge "$QUEUE_BEFORE" ] && echo "  ✓ Queue survived SIGKILL" || { echo "  ✗ Queue lost entries"; PASS=0; }
+# -------------------------------------------------------------------
+# Step 5: Verify queue survived SIGKILL — validate JSON integrity
+# -------------------------------------------------------------------
+echo "[5] Verifying queue integrity on disk..."
+QUEUE_FILE=$(find "$ALICE_DIR/conv" -name "queue.jsonl" 2>/dev/null | head -1)
+if [ -n "${QUEUE_FILE:-}" ] && [ -f "$QUEUE_FILE" ]; then
+    QUEUE_AFTER=$(wc -l < "$QUEUE_FILE" 2>/dev/null | tr -d ' ')
+    echo "  Queue after crash: $QUEUE_AFTER entries"
 
-# Restart Alice
-echo "[5] Restarting Alice..."
-"$TPCHAT" daemon --datadir "$TMPDIR/alice" --socks=62000 --port=42111 > "$TMPDIR/alice2.log" 2>&1 &
-for i in $(seq 1 60); do
-    sleep 2
-    grep -q "Daemon ready" "$TMPDIR/alice2.log" 2>/dev/null && { echo "  Alice restarted"; break; }
-done
+    # JSON-validate every line
+    CORRUPT=0
+    LINE_NUM=0
+    while IFS= read -r line; do
+        LINE_NUM=$((LINE_NUM + 1))
+        echo "$line" | python3 -c "import sys,json; json.loads(sys.stdin.readline())" 2>/dev/null || {
+            echo "  CORRUPT LINE $LINE_NUM: $line"
+            CORRUPT=1
+        }
+    done < "$QUEUE_FILE"
+    echo "  Lines validated: $LINE_NUM"
 
-# Start Bob online
-echo "[6] Starting Bob..."
-"$TPCHAT" script --datadir "$TMPDIR/bob" --socks=62001 --port=52111 > "$TMPDIR/bob_online.txt" 2>"$TMPDIR/bob_online_err.txt" &
-for i in $(seq 1 60); do
-    sleep 2
-    grep -q "Onion:" "$TMPDIR/bob_online_err.txt" 2>/dev/null && { echo "  Bob online"; break; }
-done
-
-# Wait for delivery
-echo "[7] Waiting for redelivery (120s)..."
-sleep 120
-
-# Trigger delivery
-echo "send $BOB_ONION post-crash-msg" | "$TPCHAT" script --datadir "$TMPDIR/alice" --socks=62003 --port=42113 >/dev/null 2>&1
-sleep 10
-
-# Verify
-BOB_JSONL=$(find "$TMPDIR/bob/conv" -name "messages.jsonl" 2>/dev/null | head -1)
-if [ -f "$BOB_JSONL" ]; then
-    IN_COUNT=$(grep -c '"dir":"in"' "$BOB_JSONL" 2>/dev/null || echo 0)
-    echo "  Bob received: $IN_COUNT messages"
-    [ "$IN_COUNT" -ge 3 ] && echo "  ✓ Messages delivered after crash recovery" || { echo "  ✗ Insufficient delivery ($IN_COUNT)"; PASS=0; }
+    if [ "$QUEUE_AFTER" -ge "$QUEUE_BEFORE" ] && [ $CORRUPT -eq 0 ]; then
+        echo "  PASS: Queue survived SIGKILL with $QUEUE_AFTER valid JSON lines"
+    else
+        echo "  FAIL: Queue corruption detected or entries lost"
+        PASS=0
+    fi
+else
+    echo "  FAIL: Queue file not found after crash"
+    PASS=0
 fi
 
-[ $PASS -eq 1 ] && echo "=== CHECKPOINT 2 PASSED ===" || echo "=== CHECKPOINT 2 FAILED ==="
+# -------------------------------------------------------------------
+# Step 6: Restart Alice daemon
+# -------------------------------------------------------------------
+echo "[6] Restarting Alice..."
+"$TPCHAT" daemon --datadir "$ALICE_DIR" --socks=62000 --port=42111 > "$TMPDIR/alice2.log" 2>&1 &
+ALICE_DPID2=$!
+
+for i in $(seq 1 120); do
+    sleep 2
+    if grep -q "Daemon ready" "$TMPDIR/alice2.log" 2>/dev/null; then
+        echo "  Alice restarted: $(grep 'Daemon ready' "$TMPDIR/alice2.log" | head -1 | awk '{print $NF}' | sed 's/\.onion.*//')"
+        break
+    fi
+    kill -0 $ALICE_DPID2 2>/dev/null || { echo "  FATAL: Alice restart failed"; cat "$TMPDIR/alice2.log"; exit 1; }
+done
+
+# -------------------------------------------------------------------
+# Step 7: Start Bob online (daemon mode)
+# -------------------------------------------------------------------
+echo "[7] Starting Bob online..."
+"$TPCHAT" daemon --datadir "$BOB_DIR" --socks=62001 --port=52111 > "$TMPDIR/bob_online.log" 2>&1 &
+BOB_DPID=$!
+
+for i in $(seq 1 120); do
+    sleep 2
+    if grep -q "Daemon ready" "$TMPDIR/bob_online.log" 2>/dev/null; then
+        echo "  Bob online: $(grep 'Daemon ready' "$TMPDIR/bob_online.log" | head -1 | awk '{print $NF}' | sed 's/\.onion.*//')"
+        break
+    fi
+    kill -0 $BOB_DPID 2>/dev/null || { echo "  FATAL: Bob failed"; exit 1; }
+done
+
+# -------------------------------------------------------------------
+# Step 8: Wait for redelivery
+# -------------------------------------------------------------------
+echo "[8] Waiting for retry worker redelivery (up to 150s)..."
+IN_COUNT=0
+MAX_WAIT=150
+for i in $(seq 1 $((MAX_WAIT / 2))); do
+    sleep 2
+    BOB_JSONL=$(find "$TMPDIR/bob/conv" -name "messages.jsonl" 2>/dev/null | head -1)
+    if [ -n "${BOB_JSONL:-}" ] && [ -f "$BOB_JSONL" ]; then
+        IN_COUNT=$(grep -c '"dir":"in"' "$BOB_JSONL" 2>/dev/null || echo 0)
+        if [ "$IN_COUNT" -ge 10 ]; then
+            echo "  All 10 messages delivered to Bob after crash recovery (waited ~$((i*2))s)"
+            break
+        fi
+    fi
+    [ $((i % 15)) -eq 0 ] && echo "  ...$((i*2))s: ${IN_COUNT:-0}/10 messages received"
+done
+
+# -------------------------------------------------------------------
+# Step 9: Assertions
+# -------------------------------------------------------------------
+echo ""
+echo "[9] Assertions"
+echo "================"
+
+# Queue integrity
+QUEUE_FINAL=$(wc -l < "$QUEUE_FILE" 2>/dev/null | tr -d ' ' || echo 0)
+echo "  Alice queue final: $QUEUE_FINAL entries"
+if [ "$QUEUE_FINAL" -eq 0 ]; then
+    echo "  PASS: Alice queue.jsonl is empty (all delivered)"
+else
+    echo "  FAIL: Alice queue.jsonl still has $QUEUE_FINAL entries"
+    PASS=0
+fi
+
+# Bob received messages
+if [ -n "${BOB_JSONL:-}" ] && [ -f "$BOB_JSONL" ]; then
+    BOB_IN=$(grep -c '"dir":"in"' "$BOB_JSONL" 2>/dev/null || echo 0)
+    cat "$BOB_JSONL" 2>/dev/null
+    echo "  Bob received: $BOB_IN messages"
+    if [ "$BOB_IN" -ge 10 ]; then
+        echo "  PASS: All 10 messages delivered after crash recovery"
+    else
+        echo "  FAIL: Only $BOB_IN messages delivered"
+        PASS=0
+    fi
+
+    # Duplicate check
+    DUP_IDS=$(grep -o '"id":"[^"]*"' "$BOB_JSONL" 2>/dev/null | sort | uniq -d | wc -l | tr -d ' ')
+    if [ "${DUP_IDS:-0}" -eq 0 ]; then
+        echo "  PASS: No duplicate msg_ids"
+    else
+        echo "  FAIL: $DUP_IDS duplicate msg_ids found"
+        PASS=0
+    fi
+else
+    echo "  FAIL: Bob messages.jsonl not found"
+    PASS=0
+fi
+
+# Alice messages.jsonl shows delivered
+ALICE_MSGS=$(find "$ALICE_DIR/conv" -name "messages.jsonl" 2>/dev/null | head -1)
+if [ -n "${ALICE_MSGS:-}" ] && [ -f "$ALICE_MSGS" ]; then
+    DELIVERED=$(grep -c '"status":"delivered"' "$ALICE_MSGS" 2>/dev/null || echo 0)
+    echo "  Alice delivered: $DELIVERED"
+    if [ "$DELIVERED" -ge 10 ]; then
+        echo "  PASS: Alice shows >=10 messages delivered"
+    else
+        echo "  FAIL: Alice shows only $DELIVERED delivered"
+        PASS=0
+    fi
+fi
+
+echo ""
+[ $PASS -eq 1 ] && echo "=== TEST 2 PASSED ===" || echo "=== TEST 2 FAILED ==="
 exit $(( 1 - PASS ))

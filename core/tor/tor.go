@@ -180,13 +180,18 @@ func (s *Service) startTor(ctx context.Context) error {
 	s.cmd.Stdout = os.Stdout
 	s.cmd.Stderr = os.Stderr
 
+	// Truncate the log file so stale "Bootstrapped 100%" from a previous
+	// Tor process doesn't cause false-positive bootstrap detection.
+	logPath := filepath.Join(s.dataDir, "tor.log")
+	os.Truncate(logPath, 0)
+
 	if err := s.cmd.Start(); err != nil {
 		return fmt.Errorf("start tor process: %w", err)
 	}
 
-	// Wait for bootstrap by watching the log file
-	logPath := filepath.Join(s.dataDir, "tor.log")
-	deadline := time.Now().Add(180 * time.Second)
+	// Wait for bootstrap by watching the log file.
+	// 300s accounts for fresh consensus download on slow connections.
+	deadline := time.Now().Add(300 * time.Second)
 
 	for time.Now().Before(deadline) {
 		select {
@@ -197,7 +202,12 @@ func (s *Service) startTor(ctx context.Context) error {
 
 		content, err := os.ReadFile(logPath)
 		if err == nil && strings.Contains(string(content), "Bootstrapped 100%") {
-			return nil
+			// Verify SOCKS port is actually listening before declaring success.
+			// This catches the case where Tor died but the log had stale content.
+			if s.socksListening() {
+				return nil
+			}
+			log.Printf("Bootstrapped 100%% found in log but SOCKS port %d not listening — waiting", s.socksPort)
 		}
 
 		// Also check if process died
@@ -208,7 +218,18 @@ func (s *Service) startTor(ctx context.Context) error {
 		time.Sleep(500 * time.Millisecond)
 	}
 
-	return fmt.Errorf("tor bootstrap timed out after 180s")
+	return fmt.Errorf("tor bootstrap timed out after 300s")
+}
+
+// socksListening checks whether the SOCKS port is accepting connections.
+func (s *Service) socksListening() bool {
+	addr := fmt.Sprintf("127.0.0.1:%d", s.socksPort)
+	conn, err := net.DialTimeout("tcp", addr, 2*time.Second)
+	if err != nil {
+		return false
+	}
+	conn.Close()
+	return true
 }
 
 func (s *Service) readOnionHostname() error {
@@ -271,6 +292,45 @@ func (s *Service) Dial(ctx context.Context, onionAddr string) (net.Conn, error) 
 	fullAddr := net.JoinHostPort(host, port)
 
 	// Support context cancellation for timeout
+	type result struct {
+		conn net.Conn
+		err  error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		conn, err := dialer.Dial("tcp", fullAddr)
+		ch <- result{conn, err}
+	}()
+
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case r := <-ch:
+		return r.conn, r.err
+	}
+}
+
+// DialSOCKS connects to an onion address through an existing SOCKS5 proxy.
+// The socksProxy parameter is a "host:port" string like "127.0.0.1:9050".
+// This is used when a Tor process is already running (e.g., alongside a daemon).
+func DialSOCKS(ctx context.Context, socksProxy, onionAddr string) (net.Conn, error) {
+	dialer, err := proxy.SOCKS5("tcp", socksProxy, nil, proxy.Direct)
+	if err != nil {
+		return nil, fmt.Errorf("create SOCKS5 dialer: %w", err)
+	}
+
+	host, port, err := net.SplitHostPort(onionAddr)
+	if err != nil {
+		host = onionAddr
+		port = fmt.Sprintf("%d", DefaultListenPort)
+	}
+
+	if !strings.HasSuffix(host, ".onion") {
+		host += ".onion"
+	}
+
+	fullAddr := net.JoinHostPort(host, port)
+
 	type result struct {
 		conn net.Conn
 		err  error
