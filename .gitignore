@@ -1,0 +1,33 @@
+# Binaries
+core/tpchat
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.aar
+
+# Test binary
+*.test
+
+# Go workspace
+*.out
+
+# Tor runtime data
+core/data-dir-*/
+**/hidden_service/
+**/tor.log
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Generated
+*.pb.go
