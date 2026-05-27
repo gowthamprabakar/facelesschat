@@ -508,7 +508,8 @@ func handleDaemonSession(session *transport.Session, store *storage.Store) {
 		case protocol.TypeMSG:
 			// Size check: max 4 KB raw → ~5.5 KB base64
 			if len(msg.Payload) > 5500 {
-				session.WriteMessage(protocol.NewMessage(protocol.TypeReject,
+				log.Printf("[%s] REJECT size_exceeded sending to peer", peerOnion)
+					session.WriteMessage(protocol.NewMessage(protocol.TypeReject,
 					fmt.Sprintf("%s:%s", "unknown", "size_exceeded")))
 				continue
 			}
