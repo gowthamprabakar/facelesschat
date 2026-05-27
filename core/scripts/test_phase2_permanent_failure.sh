@@ -29,12 +29,16 @@ echo "=============================================="
 ALICE_DIR="$TMPDIR/alice"
 mkdir -p "$ALICE_DIR"
 
+ALICE_SOCKS_NUM=$((55000 + RANDOM % 5000))
+ALICE_PORT=$((46000 + RANDOM % 5000))
+ALICE_PROXY="127.0.0.1:$ALICE_SOCKS_NUM"
+
 # -------------------------------------------------------------------
 # Step 1: Start Alice with FAST_BACKOFF
 # -------------------------------------------------------------------
 echo ""
 echo "[1] Starting Alice daemon with TPCHAT_FAST_BACKOFF=1..."
-TPCHAT_FAST_BACKOFF=1 "$TPCHAT" daemon --datadir "$ALICE_DIR" --socks=65000 --port=46000 \
+TPCHAT_FAST_BACKOFF=1 "$TPCHAT" daemon --datadir "$ALICE_DIR" --socks=$ALICE_SOCKS_NUM --port=$ALICE_PORT \
     > "$TMPDIR/alice.log" 2>&1 &
 ALICE_DPID=$!
 
@@ -56,7 +60,7 @@ else
     echo "  NOTE: Fast backoff warning not found in log (may be in stderr)"
 fi
 
-ALICE_SOCKS="127.0.0.1:65000"
+# using ALICE_PROXY
 
 # -------------------------------------------------------------------
 # Step 2: Generate a fake v3 onion address (56 random base32 chars)
@@ -81,7 +85,7 @@ T_SEND=$(date +%s)
     echo "add-contact $FAKE_ONION test-secret"
     echo "send $FAKE_ONION permanent-failure-test-message"
     echo "quit"
-} | "$TPCHAT" script --datadir "$ALICE_DIR" --no-tor --tor-socks="$ALICE_SOCKS" \
+} | "$TPCHAT" script --datadir "$ALICE_DIR" --no-tor --tor-socks="$ALICE_PROXY" \
     > "$TMPDIR/send_output.txt" 2>/dev/null
 
 echo "  Send result:"

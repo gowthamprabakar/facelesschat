@@ -30,12 +30,21 @@ ALICE_DIR="$TMPDIR/alice"
 BOB_DIR="$TMPDIR/bob"
 mkdir -p "$ALICE_DIR" "$BOB_DIR"
 
+# Random ports to avoid conflicts with previous runs
+ALICE_SOCKS=$((55000 + RANDOM % 5000))
+ALICE_PORT=$((46000 + RANDOM % 5000))
+BOB_SOCKS=$((56000 + RANDOM % 5000))
+BOB_PORT=$((56000 + RANDOM % 5000))
+# Proxy address for --no-tor sends (numeric socks port with 127.0.0.1)
+ALICE_PROXY="127.0.0.1:$ALICE_SOCKS"
+BOB_PROXY="127.0.0.1:$BOB_SOCKS"
+
 # -------------------------------------------------------------------
 # Step 1: Start Alice daemon (Tor + retry worker)
 # -------------------------------------------------------------------
 echo ""
-echo "[1] Starting Alice daemon..."
-"$TPCHAT" daemon --datadir "$ALICE_DIR" --socks=65000 --port=46000 > "$TMPDIR/alice_daemon.log" 2>&1 &
+echo "[1] Starting Alice daemon (SOCKS=$ALICE_SOCKS, port=$ALICE_PORT)..."
+"$TPCHAT" daemon --datadir "$ALICE_DIR" --socks=$ALICE_SOCKS --port=$ALICE_PORT > "$TMPDIR/alice_daemon.log" 2>&1 &
 ALICE_DPID=$!
 
 ALICE_ONION=""
@@ -50,8 +59,6 @@ for i in $(seq 1 120); do
 done
 [ -z "${ALICE_ONION:-}" ] && { echo "FATAL: Alice not ready after 240s"; cat "$TMPDIR/alice_daemon.log"; exit 1; }
 
-ALICE_SOCKS="127.0.0.1:65000"
-
 # -------------------------------------------------------------------
 # Step 2: Get Bob's onion, then take him offline
 # -------------------------------------------------------------------
@@ -60,7 +67,7 @@ echo "[2] Getting Bob's onion (then taking offline)..."
 
 # Start Bob script mode with its own Tor just to get the onion
 BOB_ONION=""
-{ echo "listen"; echo "quit"; } | "$TPCHAT" script --datadir "$BOB_DIR" --socks=65001 --port=56000 \
+{ echo "listen"; echo "quit"; } | "$TPCHAT" script --datadir "$BOB_DIR" --socks=$BOB_SOCKS --port=$BOB_PORT \
     > "$TMPDIR/bob_setup_stdout.txt" 2>"$TMPDIR/bob_setup_stderr.txt" &
 BOB_SETUP_PID=$!
 
@@ -92,7 +99,7 @@ T_SEND_START=$(date +%s)
 
 for i in $(seq 1 10); do
     echo "send $BOB_ONION test1-msg-$i"
-done | "$TPCHAT" script --datadir "$ALICE_DIR" --no-tor --tor-socks="$ALICE_SOCKS" \
+done | "$TPCHAT" script --datadir "$ALICE_DIR" --no-tor --tor-socks="$ALICE_PROXY" \
     > "$TMPDIR/send_output.txt" 2>"$TMPDIR/send_error.txt"
 SEND_RC=$?
 
@@ -162,7 +169,7 @@ echo ""
 echo "[6] Bringing Bob online..."
 T_BOB_START=$(date -u +%s)
 
-"$TPCHAT" daemon --datadir "$BOB_DIR" --socks=65001 --port=56000 \
+"$TPCHAT" daemon --datadir "$BOB_DIR" --socks=$BOB_SOCKS --port=$BOB_PORT \
     > "$TMPDIR/bob_daemon.log" 2>&1 &
 BOB_DPID=$!
 

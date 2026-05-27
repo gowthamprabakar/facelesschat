@@ -29,12 +29,18 @@ ALICE_DIR="$TMPDIR/alice"
 BOB_DIR="$TMPDIR/bob"
 mkdir -p "$ALICE_DIR" "$BOB_DIR"
 
+ALICE_SOCKS_NUM=$((55000 + RANDOM % 5000))
+ALICE_PORT=$((46000 + RANDOM % 5000))
+BOB_SOCKS_NUM=$((56000 + RANDOM % 5000))
+BOB_PORT=$((56000 + RANDOM % 5000))
+ALICE_PROXY="127.0.0.1:$ALICE_SOCKS_NUM"
+
 # -------------------------------------------------------------------
 # Step 1: Start Alice and Bob daemons (both online)
 # -------------------------------------------------------------------
 echo ""
 echo "[1] Starting Alice daemon..."
-"$TPCHAT" daemon --datadir "$ALICE_DIR" --socks=65000 --port=46000 > "$TMPDIR/alice.log" 2>&1 &
+"$TPCHAT" daemon --datadir "$ALICE_DIR" --socks=$ALICE_SOCKS_NUM --port=$ALICE_PORT > "$TMPDIR/alice.log" 2>&1 &
 ALICE_DPID=$!
 
 ALICE_ONION=""
@@ -49,7 +55,7 @@ done
 [ -z "${ALICE_ONION:-}" ] && { echo "FATAL: Alice not ready"; exit 1; }
 
 echo "[1] Starting Bob daemon..."
-"$TPCHAT" daemon --datadir "$BOB_DIR" --socks=65001 --port=56000 > "$TMPDIR/bob.log" 2>&1 &
+"$TPCHAT" daemon --datadir "$BOB_DIR" --socks=$BOB_SOCKS_NUM --port=$BOB_PORT > "$TMPDIR/bob.log" 2>&1 &
 BOB_DPID=$!
 
 BOB_ONION=""
@@ -63,14 +69,14 @@ for i in $(seq 1 120); do
 done
 [ -z "${BOB_ONION:-}" ] && { echo "FATAL: Bob not ready"; exit 1; }
 
-ALICE_SOCKS="127.0.0.1:65000"
+# ALICE_PROXY used
 
 # -------------------------------------------------------------------
 # Step 2: Send a small ping to establish the session
 # -------------------------------------------------------------------
 echo ""
 echo "[2] Sending ping message (establish session)..."
-echo "send $BOB_ONION ping-connectivity-test" | "$TPCHAT" script --datadir "$ALICE_DIR" --no-tor --tor-socks="$ALICE_SOCKS" \
+echo "send $BOB_ONION ping-connectivity-test" | "$TPCHAT" script --datadir "$ALICE_DIR" --no-tor --tor-socks="$ALICE_PROXY" \
     > "$TMPDIR/ping_output.txt" 2>/dev/null
 
 grep -E "DELIVERED|SENT|QUEUED" "$TMPDIR/ping_output.txt" 2>/dev/null || echo "  (ping sent)"
@@ -93,7 +99,7 @@ OVERSIZED_B64=$(python3 -c "import base64,os; print(base64.b64encode(os.urandom(
 OVERSIZED_LEN=$(echo -n "$OVERSIZED_B64" | wc -c | tr -d ' ')
 echo "  Payload size: $OVERSIZED_LEN bytes (threshold: 5500)"
 
-echo "send-raw $BOB_ONION $OVERSIZED_B64" | "$TPCHAT" script --datadir "$ALICE_DIR" --no-tor --tor-socks="$ALICE_SOCKS" \
+echo "send-raw $BOB_ONION $OVERSIZED_B64" | "$TPCHAT" script --datadir "$ALICE_DIR" --no-tor --tor-socks="$ALICE_PROXY" \
     > "$TMPDIR/oversized_output.txt" 2>/dev/null
 
 echo "  send-raw response:"
@@ -133,7 +139,7 @@ fi
 echo ""
 echo "[6] Sending follow-up small message (connection must still be open)..."
 T_FOLLOWUP_SEND=$(date +%s)
-echo "send $BOB_ONION followup-after-reject" | "$TPCHAT" script --datadir "$ALICE_DIR" --no-tor --tor-socks="$ALICE_SOCKS" \
+echo "send $BOB_ONION followup-after-reject" | "$TPCHAT" script --datadir "$ALICE_DIR" --no-tor --tor-socks="$ALICE_PROXY" \
     > "$TMPDIR/followup_output.txt" 2>/dev/null
 
 echo "  Follow-up response:"

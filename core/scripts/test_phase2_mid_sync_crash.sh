@@ -22,11 +22,17 @@ ALICE_DIR="$TMPDIR/alice"
 BOB_DIR="$TMPDIR/bob"
 mkdir -p "$ALICE_DIR" "$BOB_DIR"
 
+ALICE_SOCKS=$((55000 + RANDOM % 5000))
+ALICE_PORT=$((46000 + RANDOM % 5000))
+BOB_SOCKS=$((56000 + RANDOM % 5000))
+BOB_PORT=$((56100 + RANDOM % 5000))
+ALICE_PROXY="127.0.0.1:$ALICE_SOCKS"
+
 # -------------------------------------------------------------------
 # Step 1: Start Alice daemon
 # -------------------------------------------------------------------
 echo "[1] Starting Alice daemon..."
-"$TPCHAT" daemon --datadir "$ALICE_DIR" --socks=62000 --port=42111 > "$TMPDIR/alice1.log" 2>&1 &
+"$TPCHAT" daemon --datadir "$ALICE_DIR" --socks=$ALICE_SOCKS --port=$ALICE_PORT > "$TMPDIR/alice1.log" 2>&1 &
 ALICE_DPID=$!
 
 ALICE_ONION=""
@@ -38,14 +44,14 @@ for i in $(seq 1 120); do
 done
 [ -z "${ALICE_ONION:-}" ] && { echo "FATAL: Alice not ready"; cat "$TMPDIR/alice1.log"; exit 1; }
 
-ALICE_SOCKS="127.0.0.1:62000"
+# ALICE_PROXY already defined above
 
 # -------------------------------------------------------------------
 # Step 2: Get Bob onion (brief online, then offline)
 # -------------------------------------------------------------------
 echo "[2] Getting Bob onion..."
 BOB_ONION=""
-{ echo "listen"; echo "quit"; } | "$TPCHAT" script --datadir "$BOB_DIR" --socks=62001 --port=52111 \
+{ echo "listen"; echo "quit"; } | "$TPCHAT" script --datadir "$BOB_DIR" --socks=$BOB_SOCKS --port=$BOB_PORT \
     > "$TMPDIR/bob_setup_stdout.txt" 2>"$TMPDIR/bob_setup_stderr.txt" &
 BOB_SETUP_PID=$!
 
@@ -67,7 +73,7 @@ sleep 3
 echo "[3] Queuing 10 messages (Bob offline)..."
 for i in $(seq 1 10); do
     echo "send $BOB_ONION crash-test-msg-$i"
-done | "$TPCHAT" script --datadir "$ALICE_DIR" --no-tor --tor-socks="$ALICE_SOCKS" \
+done | "$TPCHAT" script --datadir "$ALICE_DIR" --no-tor --tor-socks="$ALICE_PROXY" \
     > "$TMPDIR/send_output.txt" 2>/dev/null
 
 QUEUE=$(find "$ALICE_DIR/conv" -name "queue.jsonl" 2>/dev/null | head -1)
@@ -120,7 +126,7 @@ fi
 # Step 6: Restart Alice daemon
 # -------------------------------------------------------------------
 echo "[6] Restarting Alice..."
-"$TPCHAT" daemon --datadir "$ALICE_DIR" --socks=62000 --port=42111 > "$TMPDIR/alice2.log" 2>&1 &
+"$TPCHAT" daemon --datadir "$ALICE_DIR" --socks=$ALICE_SOCKS --port=$ALICE_PORT > "$TMPDIR/alice2.log" 2>&1 &
 ALICE_DPID2=$!
 
 for i in $(seq 1 120); do
@@ -136,7 +142,7 @@ done
 # Step 7: Start Bob online (daemon mode)
 # -------------------------------------------------------------------
 echo "[7] Starting Bob online..."
-"$TPCHAT" daemon --datadir "$BOB_DIR" --socks=62001 --port=52111 > "$TMPDIR/bob_online.log" 2>&1 &
+"$TPCHAT" daemon --datadir "$BOB_DIR" --socks=$BOB_SOCKS --port=$BOB_PORT > "$TMPDIR/bob_online.log" 2>&1 &
 BOB_DPID=$!
 
 for i in $(seq 1 120); do
