@@ -15,7 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
-import mobile.Tpcore
+import mobile.Mobile
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -41,7 +41,7 @@ fun TorScreen(dataDir: String) {
     fun updateStatus(s: String) {
         status = s
         try {
-            val o = Tpcore.myOnion()
+            val o = Mobile.myOnion()
             if (o.isNotEmpty()) onion = o
         } catch (_: Exception) {}
     }
@@ -53,9 +53,9 @@ fun TorScreen(dataDir: String) {
         withContext(Dispatchers.IO) {
             try {
                 updateStatus("Initialising...")
-                Tpcore.init(dataDir)
+                Mobile.init(dataDir)
                 updateStatus("Starting Tor...")
-                Tpcore.startTor()
+                Mobile.startTor()
                 updateStatus("Ready")
             } catch (e: Exception) {
                 errorText = e.message ?: "Unknown error"
@@ -70,9 +70,9 @@ fun TorScreen(dataDir: String) {
             while (true) {
                 delay(2000)
                 try {
-                    val s = Tpcore.status()
+                    val s = Mobile.status()
                     if (s != status) updateStatus(s)
-                    val o = Tpcore.myOnion()
+                    val o = Mobile.myOnion()
                     if (o.isNotEmpty() && o != onion) onion = o
                 } catch (_: Exception) {
                     break
