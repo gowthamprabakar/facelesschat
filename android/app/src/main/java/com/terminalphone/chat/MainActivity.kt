@@ -1,6 +1,7 @@
 package com.terminalphone.chat
 
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
@@ -18,13 +19,18 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import mobile.Mobile
 
+private const val TAG = "TpChat"
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Log.d(TAG, "MainActivity.onCreate() called")
         val dataDir = filesDir.absolutePath
+        Log.d(TAG, "dataDir = $dataDir")
         setContent {
             MaterialTheme { TorScreen(dataDir) }
         }
+        Log.d(TAG, "setContent done")
     }
 }
 
@@ -36,24 +42,28 @@ fun TorScreen(dataDir: String) {
 
     // Start Tor ONCE on IO dispatcher.
     LaunchedEffect(Unit) {
+        Log.d(TAG, "LaunchedEffect entered")
         withContext(Dispatchers.IO) {
             try {
-                // Init
+                Log.d(TAG, "About to call Mobile.init()")
                 withContext(Dispatchers.Main) { status = "Initialising..." }
                 Mobile.init(dataDir)
+                Log.d(TAG, "Mobile.init() returned OK")
 
-                // Start Tor (blocks until bootstrap — minutes on first run)
+                Log.d(TAG, "About to call Mobile.startTor()")
                 withContext(Dispatchers.Main) { status = "Tor bootstrapping (this may take several minutes)..." }
                 Mobile.startTor()
+                Log.d(TAG, "Mobile.startTor() returned OK")
 
-                // Success
                 val addr = Mobile.myOnion()
+                Log.d(TAG, "Mobile.myOnion() = $addr")
                 withContext(Dispatchers.Main) {
                     onion = addr
                     status = "Ready"
                 }
-            } catch (e: Exception) {
-                val msg = e.message ?: "Unknown error"
+            } catch (t: Throwable) {
+                Log.e(TAG, "Error during Tor startup", t)
+                val msg = "${t.javaClass.simpleName}: ${t.message ?: "no message"}"
                 withContext(Dispatchers.Main) {
                     errorText = msg
                     status = "Error: $msg"
@@ -64,9 +74,10 @@ fun TorScreen(dataDir: String) {
 
     // Poll bootstrap progress from the Go side (on IO, update UI on Main).
     LaunchedEffect(Unit) {
+        Log.d(TAG, "Polling LaunchedEffect entered")
         while (true) {
             delay(3000)
-            if (onion.isNotEmpty()) break // already ready
+            if (onion.isNotEmpty()) break
             withContext(Dispatchers.IO) {
                 try {
                     val s = Mobile.status()
@@ -75,8 +86,8 @@ fun TorScreen(dataDir: String) {
                         if (s.isNotEmpty() && s != status) status = s
                         if (o.isNotEmpty() && o != onion) onion = o
                     }
-                } catch (_: Exception) {
-                    // Tor not started yet — keep polling
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Polling threw", t)
                 }
             }
         }

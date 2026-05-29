@@ -14,10 +14,11 @@ import (
 )
 
 var (
-	mu     sync.Mutex
-	svc    *tor.Service
-	store  *storage.Store
-	status string
+	mu      sync.Mutex
+	svc     *tor.Service
+	store   *storage.Store
+	status  string
+	dataDir string // set by Init, used by StartTor
 )
 
 func setStatus(s string) {
@@ -29,9 +30,12 @@ func setStatus(s string) {
 
 // Init initialises the core with the given data directory.
 // Must be called once before any other functions.
-func Init(dataDir string) error {
+func Init(appDataDir string) error {
 	mu.Lock()
 	defer mu.Unlock()
+
+	dataDir = appDataDir
+	redirectLogsToLogcat() // route Go logs to Android logcat
 
 	setStatus("Initialising...")
 
@@ -45,6 +49,7 @@ func Init(dataDir string) error {
 		return fmt.Errorf("storage: %w", err)
 	}
 
+	log.Printf("Init complete: dataDir=%s", dataDir)
 	return nil
 }
 
@@ -59,16 +64,19 @@ func StartTor() error {
 
 	setStatus("Starting Tor...")
 
-	dataDir := os.Getenv("TPCHAT_DATA_DIR")
+	torData := dataDir + "/tor"
 	if dataDir == "" {
-		dataDir = "/data/data/com.terminalphone.chat/files"
+		return fmt.Errorf("Init must be called before StartTor")
 	}
+
+	log.Printf("Starting Tor: dataDir=%s", dataDir)
+	log.Printf("Tor data directory: %s", torData)
 
 	ctx := context.Background()
 
 	var err error
 	svc, err = tor.Start(ctx, &tor.StartConfig{
-		DataDir:     dataDir + "/tor",
+		DataDir:     torData,
 		IdentityDir: dataDir + "/identity",
 	})
 	if err != nil {
@@ -77,6 +85,7 @@ func StartTor() error {
 	}
 
 	setStatus("Ready")
+	log.Printf("Onion: %s", svc.OnionAddress())
 
 	return nil
 }
