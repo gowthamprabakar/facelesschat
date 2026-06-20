@@ -219,6 +219,22 @@ for i in $(seq 1 $((MAX_WAIT / 2))); do
 done
 
 # -------------------------------------------------------------------
+# Step 7b: Let Alice receive the final ACK(s) and drain her queue.
+# Bob's file can show all 10 a Tor round-trip before Alice processes the
+# last ACK, so asserting queue-empty immediately is a measurement race.
+# -------------------------------------------------------------------
+echo ""
+echo "[7b] Waiting for Alice's queue to drain (up to 60s)..."
+for i in $(seq 1 30); do
+    QN=$(wc -l < "$QUEUE_FILE" 2>/dev/null | tr -d ' ' || echo 0)
+    if [ "${QN:-0}" -eq 0 ]; then
+        echo "  Alice queue drained after ~$((i * 2))s"
+        break
+    fi
+    sleep 2
+done
+
+# -------------------------------------------------------------------
 # Step 8: Assertions
 # -------------------------------------------------------------------
 echo ""

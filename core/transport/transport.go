@@ -9,7 +9,6 @@ import (
 	"io"
 	"log"
 	"net"
-	"strings"
 	"sync"
 	"time"
 
@@ -21,38 +20,34 @@ import (
 
 // Session represents an established protocol session with a peer.
 type Session struct {
-	Onion      string
-	Version    string // "2" or "1"
-	Cipher     string
-	HMAC       bool
-	Secret     string
-	conn       net.Conn
-	r          *protocol.Reader
-	w          *protocol.Writer
-	handshake  *protocol.HandshakeState
-	mu         sync.Mutex
+	Onion     string
+	Version   string // "2" or "1"
+	Cipher    string
+	Secret    string
+	conn      net.Conn
+	r         *protocol.Reader
+	w         *protocol.Writer
+	handshake *protocol.HandshakeState
+	mu        sync.Mutex
 }
 
 // NewSession establishes a protocol session over an existing net.Conn.
 // If myOnion is non-empty, sends the local handshake.
-func NewSession(conn net.Conn, myOnion, myCipher string, hmacEnabled bool, secret string) (*Session, error) {
+func NewSession(conn net.Conn, myOnion, myCipher string, secret string) (*Session, error) {
 	s := &Session{
 		Cipher: myCipher,
-		HMAC:   hmacEnabled,
 		Secret: secret,
 		conn:   conn,
 	}
 
-	s.r = protocol.NewReader(conn, hmacEnabled, secret)
-	s.w = protocol.NewWriter(conn, hmacEnabled, secret)
+	s.r = protocol.NewReader(conn)
+	s.w = protocol.NewWriter(conn)
 
 	// Send our handshake
 	n := &protocol.Negotiator{
 		MyOnion:  myOnion,
 		MyCipher: myCipher,
 		Version:  protocol.ProtocolVersion,
-		HMAC:     hmacEnabled,
-		Secret:   secret,
 	}
 
 	if err := n.SendHandshake(s.w); err != nil {
@@ -92,10 +87,6 @@ func (s *Session) SendMessage(text string) error {
 	b64 := base64.StdEncoding.EncodeToString(enc)
 	msg := protocol.NewMessage(protocol.TypeMSG, b64)
 
-	if s.HMAC {
-		msg.Raw = crypto.HMACSign(msg.Raw, s.Secret)
-	}
-
 	return s.w.Write(msg)
 }
 
@@ -113,10 +104,6 @@ func (s *Session) SendVoiceNote(msgID string, durationSec int, opusData []byte) 
 	b64 := base64.StdEncoding.EncodeToString(enc)
 	payload := fmt.Sprintf("%s:%d:%s", msgID, durationSec, b64)
 	msg := protocol.NewMessage(protocol.TypeVoiceNote, payload)
-
-	if s.HMAC {
-		msg.Raw = crypto.HMACSign(msg.Raw, s.Secret)
-	}
 
 	return s.w.Write(msg)
 }
@@ -136,10 +123,6 @@ func (s *Session) SendImage(msgID string, data []byte) error {
 	payload := fmt.Sprintf("%s:%s", msgID, b64)
 	msg := protocol.NewMessage(protocol.TypeImage, payload)
 
-	if s.HMAC {
-		msg.Raw = crypto.HMACSign(msg.Raw, s.Secret)
-	}
-
 	return s.w.Write(msg)
 }
 
@@ -149,9 +132,6 @@ func (s *Session) SendAck(msgID string) error {
 	defer s.mu.Unlock()
 
 	msg := protocol.NewMessage(protocol.TypeACK, msgID)
-	if s.HMAC {
-		msg.Raw = crypto.HMACSign(msg.Raw, s.Secret)
-	}
 	return s.w.Write(msg)
 }
 
@@ -161,9 +141,6 @@ func (s *Session) SendPing() error {
 	defer s.mu.Unlock()
 
 	msg := protocol.NewMessage(protocol.TypePing, "")
-	if s.HMAC {
-		msg.Raw = crypto.HMACSign(msg.Raw, s.Secret)
-	}
 	return s.w.Write(msg)
 }
 
@@ -173,14 +150,10 @@ func (s *Session) SendBye() error {
 	defer s.mu.Unlock()
 
 	msg := protocol.NewMessage(protocol.TypeBye, "")
-	if s.HMAC {
-		msg.Raw = crypto.HMACSign(msg.Raw, s.Secret)
-	}
 	return s.w.Write(msg)
 }
 
 // WriteMessage writes a protocol message to the session.
-// If HMAC is enabled, the message should already be HMAC-signed.
 func (s *Session) WriteMessage(msg *protocol.Message) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -224,16 +197,15 @@ func (s *Session) IsV2() bool {
 
 // Listener accepts incoming Tor connections and wraps them in Sessions.
 type Listener struct {
-	svc      *tor.Service
-	ln       net.Listener
-	myOnion  string
-	cipher   string
-	hmac     bool
-	secret   string // default secret (per-conv secrets handled by caller)
+	svc     *tor.Service
+	ln      net.Listener
+	myOnion string
+	cipher  string
+	secret  string // default secret (per-conv secrets handled by caller)
 }
 
 // StartListener creates a listener bound to the local target port.
-func StartListener(svc *tor.Service, port int, myOnion, cipher string, hmacEnabled bool, secret string) (*Listener, error) {
+func StartListener(svc *tor.Service, port int, myOnion, cipher string, secret string) (*Listener, error) {
 	addr := fmt.Sprintf("127.0.0.1:%d", port)
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -245,7 +217,6 @@ func StartListener(svc *tor.Service, port int, myOnion, cipher string, hmacEnabl
 		ln:      ln,
 		myOnion: myOnion,
 		cipher:  cipher,
-		hmac:    hmacEnabled,
 		secret:  secret,
 	}, nil
 }
@@ -257,7 +228,7 @@ func (l *Listener) Accept(ctx context.Context) (*Session, error) {
 		return nil, err
 	}
 
-	session, err := NewSession(conn, l.myOnion, l.cipher, l.hmac, l.secret)
+	session, err := NewSession(conn, l.myOnion, l.cipher, l.secret)
 	if err != nil {
 		log.Printf("Handshake failed with incoming connection: %v", err)
 		return nil, err
@@ -278,39 +249,31 @@ type Dialer struct {
 	socksProxy string // direct SOCKS5 proxy address (bypasses svc when set)
 	myOnion    string
 	cipher     string
-	hmac       bool
 }
 
 // NewDialer creates a new Dialer backed by a Tor service.
-func NewDialer(svc *tor.Service, myOnion, cipher string, hmacEnabled bool) *Dialer {
+func NewDialer(svc *tor.Service, myOnion, cipher string) *Dialer {
 	return &Dialer{
 		svc:     svc,
 		myOnion: myOnion,
 		cipher:  cipher,
-		hmac:    hmacEnabled,
 	}
 }
 
 // NewDialerFromSOCKS creates a Dialer that connects through an existing
 // SOCKS5 proxy (e.g. a daemon's already-running Tor). No Tor process is started.
 // This is intended for testing and CLI-client usage alongside a daemon.
-func NewDialerFromSOCKS(socksProxy, myOnion, cipher string, hmacEnabled bool) *Dialer {
+func NewDialerFromSOCKS(socksProxy, myOnion, cipher string) *Dialer {
 	return &Dialer{
 		socksProxy: socksProxy,
 		myOnion:    myOnion,
 		cipher:     cipher,
-		hmac:       hmacEnabled,
 	}
 }
 
 // Dial connects to a peer's onion address and performs the handshake.
 func (d *Dialer) Dial(ctx context.Context, onionAddr, secret string) (*Session, error) {
-	// Backstop: detect double .onion bug at the dial boundary.
-	if strings.Contains(onionAddr, ".onion.onion") {
-		log.Printf("ERROR: double .onion in dial address %q — bug in caller, stripping to single", onionAddr)
-		onionAddr = strings.ReplaceAll(onionAddr, ".onion.onion", ".onion")
-	}
-
+	// onionAddr is expected canonical (tor.DialAddr); no per-caller normalization here.
 	var conn net.Conn
 	var err error
 	if d.socksProxy != "" {
@@ -322,7 +285,7 @@ func (d *Dialer) Dial(ctx context.Context, onionAddr, secret string) (*Session, 
 		return nil, fmt.Errorf("dial: %w", err)
 	}
 
-	session, err := NewSession(conn, d.myOnion, d.cipher, d.hmac, secret)
+	session, err := NewSession(conn, d.myOnion, d.cipher, secret)
 	if err != nil {
 		return nil, fmt.Errorf("handshake: %w", err)
 	}

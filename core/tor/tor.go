@@ -15,8 +15,8 @@ import (
 	"strings"
 	"time"
 
-	bineTor "github.com/cretz/bine/tor"
 	"github.com/cretz/bine/control"
+	bineTor "github.com/cretz/bine/tor"
 	"golang.org/x/net/proxy"
 )
 
@@ -133,11 +133,12 @@ func Start(ctx context.Context, conf *StartConfig) (*Service, error) {
 	torrcPath := filepath.Join(conf.DataDir, "torrc")
 	torrc := fmt.Sprintf(`SocksPort %d
 HiddenServiceDir %s
-HiddenServicePort 7777 127.0.0.1:%d
+HiddenServicePort %d 127.0.0.1:%d
 Log notice file %s
 `,
 		conf.SocksPort,
 		hiddenDir,
+		OnionPort,
 		conf.ListenPort,
 		filepath.Join(conf.DataDir, "tor.log"),
 	)

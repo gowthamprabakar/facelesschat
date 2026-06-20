@@ -31,3 +31,8 @@ Thumbs.db
 
 # Generated
 *.pb.go
+
+# Android build artifacts
+android/.gradle/
+android/build/
+android/app/build/

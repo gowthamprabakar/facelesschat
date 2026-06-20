@@ -85,9 +85,9 @@ type Message struct {
 	Body     string `json:"body,omitempty"` // Text body
 	File     string `json:"file,omitempty"` // Relative path to media file
 	Duration int    `json:"duration,omitempty"`
-	TS       int64  `json:"ts"`             // Unix milliseconds
+	TS       int64  `json:"ts"` // Unix milliseconds
 	Status   string `json:"status"`
-	Attempts int    `json:"attempts,omitempty"`       // Retry counter
+	Attempts int    `json:"attempts,omitempty"`        // Retry counter
 	NextTry  int64  `json:"next_attempt_ts,omitempty"` // Next retry time (unix ms)
 }
 
