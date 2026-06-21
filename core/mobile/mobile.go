@@ -4,6 +4,8 @@ package mobile
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -11,6 +13,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/terminalphone-chat/core/group"
+	"github.com/terminalphone-chat/core/protocol"
 	"github.com/terminalphone-chat/core/queue"
 	"github.com/terminalphone-chat/core/storage"
 	"github.com/terminalphone-chat/core/tor"
@@ -122,6 +126,7 @@ func StartTor() error {
 	dialer = transport.NewDialer(svc, myOnion, defaultCipher)
 	go queue.NewWorker(store, dialer).Run(svcCtx)
 	go acceptLoop()
+	transport.OnGroup = handleGroupFrame
 
 	setStatus("Ready")
 	log.Printf("Onion: %s", svc.OnionAddress())
@@ -309,4 +314,299 @@ func RotateIdentity() error {
 		return fmt.Errorf("remove tor data: %w", err)
 	}
 	return StartTor()
+}
+
+// ── Group API ────────────────────────────────────────────────────────────────
+
+func newGroupID() string {
+	b := make([]byte, 16)
+	rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// CreateGroup creates a group, generates its epoch-0 key, and INVITEs each
+// member (each invite encrypted with that member's 1:1 secret).
+// memberOnionsJSON is a JSON array of contact onions.
+// Returns the new group_id, or "" on any error.
+func CreateGroup(name, memberOnionsJSON string) string {
+	if store == nil || svc == nil {
+		return ""
+	}
+	var members []string
+	if json.Unmarshal([]byte(memberOnionsJSON), &members) != nil {
+		return ""
+	}
+	me := svc.OnionAddress()
+	gid := newGroupID()
+	keyHex, err := group.NewKeyHex()
+	if err != nil {
+		return ""
+	}
+	now := time.Now().UnixMilli()
+	gm := []storage.GroupMember{{Onion: me, Status: "active", ChangeTS: now}}
+	for _, m := range members {
+		gm = append(gm, storage.GroupMember{Onion: m, AddedBy: me, Status: "active", ChangeTS: now})
+	}
+	meta := &storage.GroupMeta{
+		ID: gid, Name: name, CreatedAt: now, Epoch: 0,
+		KeysByEpoch: map[string]string{}, Members: gm,
+	}
+	if err := store.CreateGroupMeta(meta); err != nil {
+		return ""
+	}
+	if err := store.SetGroupKey(gid, 0, keyHex); err != nil {
+		return ""
+	}
+	// INVITE each member over their 1:1 channel.
+	allOnions := []string{me}
+	allOnions = append(allOnions, members...)
+	inv := group.InvitePayload{GroupID: gid, Name: name, Epoch: 0, GroupKey: keyHex, Members: allOnions, TS: now}
+	pt, _ := json.Marshal(inv)
+	for _, m := range members {
+		secret, err := store.SecretFor(m)
+		if err != nil {
+			continue // not a contact — cannot invite securely
+		}
+		frame, err := group.BuildFrame(gid, 0, group.SubInvite, pt, secret)
+		if err != nil {
+			continue
+		}
+		queueGroupFrame(gid, "invite-"+m, m, frame)
+	}
+	return gid
+}
+
+// SendGroup encrypts text with the current group key and fans it out to members.
+func SendGroup(groupID, text string) error {
+	if store == nil || svc == nil {
+		return fmt.Errorf("not started")
+	}
+	if len(text) > maxTextBytes {
+		return fmt.Errorf("message too long")
+	}
+	meta, err := store.ReadGroupMeta(groupID)
+	if err != nil {
+		return fmt.Errorf("unknown group")
+	}
+	keyHex, err := store.GroupKey(groupID, meta.Epoch)
+	if err != nil {
+		return err
+	}
+	me := svc.OnionAddress()
+	now := time.Now().UnixMilli()
+	msgID := storage.GenerateMsgID(me)
+	payload := group.MsgPayload{Sender: me, MsgID: msgID, Body: text, TS: now}
+	pt, _ := json.Marshal(payload)
+	frame, err := group.BuildFrame(groupID, meta.Epoch, group.SubMSG, pt, keyHex)
+	if err != nil {
+		return err
+	}
+	// Store own copy.
+	store.AppendGroupMessage(groupID, &storage.GroupMessage{
+		ID: msgID, Sender: me, Dir: "out", Type: "text", Body: text,
+		TS: now, Status: storage.StatusSent,
+	})
+	// Fan out to active members except self.
+	for _, m := range meta.Members {
+		if m.Status != "active" || m.Onion == me {
+			continue
+		}
+		queueGroupFrame(groupID, msgID, m.Onion, frame)
+	}
+	go kickGroupDelivery()
+	return nil
+}
+
+// queueGroupFrame appends one (msgID->target) pending delivery entry.
+func queueGroupFrame(groupID, msgID, target, frame string) {
+	store.AppendGroupSend(groupID, &storage.GroupSendEntry{MsgID: msgID, Target: target, Frame: frame})
+}
+
+// kickGroupDelivery attempts immediate delivery of pending group sends.
+// The retry worker covers the peer-offline case. Best-effort.
+func kickGroupDelivery() {
+	groups, _ := store.ListGroups()
+	for _, gid := range groups {
+		sends, _ := store.ReadGroupSends(gid)
+		for _, e := range sends {
+			secret := firstSecret(e.Target)
+			session, err := dialer.Dial(svcCtx, tor.DialAddr(e.Target), secret)
+			if err != nil {
+				continue
+			}
+			// Frame stored as "GROUP:<rest>"; strip prefix to build protocol message.
+			const prefix = "GROUP:"
+			payload := e.Frame
+			if len(payload) > len(prefix) && payload[:len(prefix)] == prefix {
+				payload = payload[len(prefix):]
+			}
+			if session.WriteMessage(protocol.NewMessage(protocol.TypeGroup, payload)) == nil {
+				store.RemoveGroupSend(gid, e.MsgID, e.Target)
+			}
+			session.Close()
+		}
+	}
+}
+
+func firstSecret(onion string) string {
+	if s, err := store.SecretFor(onion); err == nil {
+		return s
+	}
+	return ""
+}
+
+// GroupMessages returns a group's message log as a JSON array.
+func GroupMessages(groupID string) string {
+	if store == nil {
+		return "[]"
+	}
+	msgs, _ := store.ReadGroupMessages(groupID)
+	b, _ := json.Marshal(msgs)
+	return string(b)
+}
+
+// Groups returns group summaries as a JSON array of {id,name,last_body,last_ts}.
+func Groups() string {
+	if store == nil {
+		return "[]"
+	}
+	ids, _ := store.ListGroups()
+	type sum struct {
+		ID       string `json:"id"`
+		Name     string `json:"name"`
+		LastBody string `json:"last_body"`
+		LastTS   int64  `json:"last_ts"`
+	}
+	out := []sum{}
+	for _, id := range ids {
+		meta, err := store.ReadGroupMeta(id)
+		if err != nil {
+			continue
+		}
+		s := sum{ID: id, Name: meta.Name}
+		if msgs, _ := store.ReadGroupMessages(id); len(msgs) > 0 {
+			last := msgs[len(msgs)-1]
+			s.LastBody, s.LastTS = last.Body, last.TS
+		}
+		out = append(out, s)
+	}
+	b, _ := json.Marshal(out)
+	return string(b)
+}
+
+// LeaveGroup broadcasts a LEAVE frame to all active members and removes
+// the local group directory.
+func LeaveGroup(groupID string) error {
+	if store == nil || svc == nil {
+		return fmt.Errorf("not started")
+	}
+	meta, err := store.ReadGroupMeta(groupID)
+	if err != nil {
+		return err
+	}
+	keyHex, err := store.GroupKey(groupID, meta.Epoch)
+	if err == nil {
+		me := svc.OnionAddress()
+		pt, _ := json.Marshal(group.LeavePayload{Sender: me, TS: time.Now().UnixMilli()})
+		if frame, err := group.BuildFrame(groupID, meta.Epoch, group.SubLeave, pt, keyHex); err == nil {
+			for _, m := range meta.Members {
+				if m.Status == "active" && m.Onion != me {
+					queueGroupFrame(groupID, "leave-"+me, m.Onion, frame)
+				}
+			}
+			go kickGroupDelivery()
+		}
+	}
+	return os.RemoveAll(store.GroupDir(groupID))
+}
+
+// handleGroupFrame is the transport.OnGroup hook: decrypt and store GROUP frames.
+func handleGroupFrame(session *transport.Session, st *storage.Store, msg *protocol.Message) {
+	pf, err := group.ParseFrame(msg.Fields)
+	if err != nil {
+		return
+	}
+	switch pf.Subtype {
+	case group.SubInvite:
+		// INVITE is encrypted with our 1:1 secret with the sender.
+		peer := session.Onion
+		secret, err := st.SecretFor(peer)
+		if err != nil {
+			return
+		}
+		plain, err := group.DecryptPayload(pf.B64, secret)
+		if err != nil {
+			return
+		}
+		var inv group.InvitePayload
+		if json.Unmarshal(plain, &inv) != nil {
+			return
+		}
+		if _, err := st.ReadGroupMeta(inv.GroupID); err == nil {
+			return // already a member — ignore duplicate invite
+		}
+		now := time.Now().UnixMilli()
+		mem := make([]storage.GroupMember, 0, len(inv.Members))
+		for _, o := range inv.Members {
+			mem = append(mem, storage.GroupMember{Onion: o, Status: "active", ChangeTS: now})
+		}
+		groupMeta := &storage.GroupMeta{
+			ID: inv.GroupID, Name: inv.Name, CreatedAt: now,
+			Epoch: inv.Epoch, KeysByEpoch: map[string]string{}, Members: mem,
+		}
+		st.CreateGroupMeta(groupMeta)
+		st.SetGroupKey(inv.GroupID, inv.Epoch, inv.GroupKey)
+
+	case group.SubMSG:
+		// MSG is encrypted with the epoch group key.
+		keyHex, err := st.GroupKey(pf.GroupID, pf.Epoch)
+		if err != nil {
+			return // no key for this epoch — ignore
+		}
+		plain, err := group.DecryptPayload(pf.B64, keyHex)
+		if err != nil {
+			return
+		}
+		var m group.MsgPayload
+		if json.Unmarshal(plain, &m) != nil {
+			return
+		}
+		// Dedup by message id.
+		existing, _ := st.ReadGroupMessages(pf.GroupID)
+		for _, ex := range existing {
+			if ex.ID == m.MsgID {
+				return
+			}
+		}
+		st.AppendGroupMessage(pf.GroupID, &storage.GroupMessage{
+			ID: m.MsgID, Sender: m.Sender, Dir: "in", Type: "text",
+			Body: m.Body, TS: m.TS, Status: storage.StatusDelivered,
+		})
+
+	case group.SubLeave:
+		// LEAVE is encrypted with the epoch group key.
+		keyHex, err := st.GroupKey(pf.GroupID, pf.Epoch)
+		if err != nil {
+			return
+		}
+		plain, err := group.DecryptPayload(pf.B64, keyHex)
+		if err != nil {
+			return
+		}
+		var lv group.LeavePayload
+		if json.Unmarshal(plain, &lv) != nil {
+			return
+		}
+		groupMeta, err := st.ReadGroupMeta(pf.GroupID)
+		if err != nil {
+			return
+		}
+		for i := range groupMeta.Members {
+			if groupMeta.Members[i].Onion == lv.Sender {
+				groupMeta.Members[i].Status = "removed"
+				groupMeta.Members[i].ChangeTS = lv.TS
+			}
+		}
+		st.WriteGroupMeta(pf.GroupID, groupMeta)
+	}
 }
