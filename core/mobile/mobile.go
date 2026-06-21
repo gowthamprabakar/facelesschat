@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"sort"
 	"sync"
 	"time"
 
@@ -643,8 +644,10 @@ func ReactGroup(groupID, targetMsgID, emoji string, on bool) error {
 	me := svc.OnionAddress()
 	now := time.Now().UnixMilli()
 
-	store.AppendReaction(groupID, &storage.ReactionEntry{
-		Target: targetMsgID, Sender: me, Emoji: emoji, On: on, TS: now})
+	if err := store.AppendReaction(groupID, &storage.ReactionEntry{
+		Target: targetMsgID, Sender: me, Emoji: emoji, On: on, TS: now}); err != nil {
+		return err
+	}
 
 	rp := group.ReactPayload{Sender: me, TargetMsgID: targetMsgID, Emoji: emoji, On: on, TS: now}
 	pt, _ := json.Marshal(rp)
@@ -710,6 +713,12 @@ func GroupReactions(groupID string) string {
 	for _, id := range order {
 		out = append(out, byTE[id])
 	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Target != out[j].Target {
+			return out[i].Target < out[j].Target
+		}
+		return out[i].Emoji < out[j].Emoji
+	})
 	b, _ := json.Marshal(out)
 	return string(b)
 }
