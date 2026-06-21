@@ -19,6 +19,9 @@ class MainActivity : ComponentActivity() {
                 is Screen.Home -> HomeScreen(nav)
                 is Screen.Chat -> ChatScreen(nav, s.onion)
                 is Screen.AddContact -> AddContactScreen(nav)
+                is Screen.Identity -> IdentityScreen(nav)
+                is Screen.About -> AboutScreen(nav)
+                is Screen.Settings -> SettingsScreen(nav)
                 else -> TermScaffold { TermText("loading…", color = Term.dim) }
             }
         }
