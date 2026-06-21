@@ -22,6 +22,8 @@ data class Group(val id: String, val name: String, val lastBody: String, val las
 
 data class Member(val onion: String, val status: String)
 
+data class Reaction(val target: String, val emoji: String, val count: Int, val mine: Boolean)
+
 object Repo {
     fun status(): String = runCatching { Mobile.status() }.getOrDefault("")
     fun onion(): String = runCatching { Mobile.myOnion() }.getOrDefault("")
@@ -91,6 +93,18 @@ object Repo {
                     o.optString("id"), o.optString("dir"), o.optString("sender"),
                     o.optString("body"), o.optString("status"), o.optLong("ts"),
                 ))
+            }
+        }
+        return out
+    }
+
+    fun groupReactions(id: String): List<Reaction> {
+        val out = ArrayList<Reaction>()
+        runCatching {
+            val a = JSONArray(Mobile.groupReactions(id))
+            for (i in 0 until a.length()) {
+                val o = a.getJSONObject(i)
+                out.add(Reaction(o.optString("target"), o.optString("emoji"), o.optInt("count"), o.optBoolean("mine")))
             }
         }
         return out

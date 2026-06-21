@@ -1,8 +1,10 @@
 package com.terminalphone.chat.ui
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
@@ -88,3 +90,7 @@ fun TermField(
 }
 
 fun Modifier.clickableBack(nav: Navigator): Modifier = this.clickable { nav.back() }
+
+@OptIn(ExperimentalFoundationApi::class)
+fun Modifier.combinedClickableReact(onLong: () -> Unit): Modifier =
+    this.combinedClickable(onClick = {}, onLongClick = onLong)

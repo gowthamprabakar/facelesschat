@@ -19,11 +19,17 @@ private fun who(onion: String) = if (onion.isEmpty()) "me" else onion.take(8)
 @Composable
 fun GroupChatScreen(nav: Navigator, groupId: String) {
     var msgs by remember { mutableStateOf(listOf<GMsg>()) }
+    var reactions by remember { mutableStateOf(listOf<Reaction>()) }
+    var pickFor by remember { mutableStateOf<String?>(null) }
     var input by remember { mutableStateOf("") }
     var err by remember { mutableStateOf("") }
     val scroll = rememberScrollState()
     LaunchedEffect(groupId) {
-        while (true) { msgs = Repo.groupMessages(groupId); delay(2000) }
+        while (true) {
+            msgs = Repo.groupMessages(groupId)
+            reactions = Repo.groupReactions(groupId)
+            delay(2000)
+        }
     }
     LaunchedEffect(msgs.size) { scroll.animateScrollTo(scroll.maxValue) }
 
@@ -41,8 +47,34 @@ fun GroupChatScreen(nav: Navigator, groupId: String) {
         TermDivider()
         Column(Modifier.weight(1f).verticalScroll(scroll)) {
             for (m in msgs) {
-                if (m.dir == "out") TermText("[${hm(m.ts)}] me → ${m.body}")
-                else TermText("[${hm(m.ts)}] ${who(m.sender)} ← ${m.body}", color = Term.green)
+                val line = if (m.dir == "out") "[${hm(m.ts)}] me → ${m.body}"
+                           else "[${hm(m.ts)}] ${who(m.sender)} ← ${m.body}"
+                TermText(line, color = Term.green,
+                    modifier = Modifier.combinedClickableReact { pickFor = m.id })
+                val msgReactions = reactions.filter { it.target == m.id }
+                if (msgReactions.isNotEmpty()) {
+                    Row {
+                        msgReactions.forEach { r ->
+                            TermText("  ${r.emoji}${r.count} ",
+                                color = if (r.mine) Term.amber else Term.dim,
+                                modifier = Modifier.clickable {
+                                    runCatching { Mobile.reactGroup(groupId, r.target, r.emoji, !r.mine) }
+                                })
+                        }
+                    }
+                }
+            }
+        }
+        pickFor?.let { target ->
+            TermDivider()
+            Row {
+                listOf("👍", "❤", "😂", "😮", "😢", "🔥").forEach { e ->
+                    TermText("$e ", modifier = Modifier.clickable {
+                        runCatching { Mobile.reactGroup(groupId, target, e, true) }
+                        pickFor = null
+                    }.padding(4.dp))
+                }
+                TermText("x", color = Term.dim, modifier = Modifier.clickable { pickFor = null }.padding(4.dp))
             }
         }
         TermDivider()
