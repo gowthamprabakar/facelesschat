@@ -16,6 +16,9 @@ const (
 	SubMSG    = "MSG"
 	SubInvite = "INVITE"
 	SubLeave  = "LEAVE"
+	SubAdd    = "ADD"
+	SubRemove = "REMOVE"
+	SubKey    = "KEY"
 )
 
 // NewKeyHex returns a fresh 32-byte group key as lowercase hex.
@@ -89,4 +92,28 @@ type InvitePayload struct {
 type LeavePayload struct {
 	Sender string `json:"sender"`
 	TS     int64  `json:"ts"`
+}
+
+// AddPayload announces a new member (group-key encrypted).
+type AddPayload struct {
+	By     string `json:"by"`
+	Member string `json:"member"`
+	TS     int64  `json:"ts"`
+}
+
+// RemovePayload announces a removed member (group-key encrypted, old epoch).
+type RemovePayload struct {
+	By     string `json:"by"`
+	Member string `json:"member"`
+	TS     int64  `json:"ts"`
+}
+
+// KeyPayload distributes a rotated group key to a remaining member
+// (1:1-secret encrypted). Members is the post-rekey active set.
+type KeyPayload struct {
+	GroupID  string   `json:"group_id"`
+	Epoch    int      `json:"epoch"`
+	GroupKey string   `json:"group_key"`
+	Members  []string `json:"members"`
+	TS       int64    `json:"ts"`
 }
