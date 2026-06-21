@@ -385,4 +385,10 @@ func TestNicknameUnreadClearSummary(t *testing.T) {
 
 	if err := s.ClearMessages(onion); err != nil { t.Fatal(err) }
 	if msgs, _ := s.ReadMessages(onion); len(msgs) != 0 { t.Fatalf("after clear = %d", len(msgs)) }
+
+	// After clear, LastReadCount must reset so new incoming counts as unread.
+	s.AppendMessage(onion, &Message{ID: "i3", Dir: "in", Type: "text", Body: "new", TS: 20, Status: StatusDelivered})
+	if u, _ := s.Unread(onion); u != 1 {
+		t.Fatalf("unread after clear+new incoming = %d, want 1", u)
+	}
 }

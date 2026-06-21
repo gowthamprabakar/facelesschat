@@ -262,6 +262,13 @@ func (s *Store) ClearMessages(onion string) error {
 			return err
 		}
 	}
+	// Reset read counter so a future incoming message isn't pre-counted as read.
+	if meta, err := s.ReadMeta(onion); err == nil {
+		meta.LastReadCount = 0
+		if err := s.WriteMeta(onion, meta); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
