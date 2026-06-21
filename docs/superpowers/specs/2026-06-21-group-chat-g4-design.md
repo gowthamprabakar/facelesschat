@@ -44,28 +44,39 @@ no UI, no scheduler, no new connections.
 
 ## Architecture
 
-```
-Trigger: the retry worker dials member M to deliver a queued group frame for
-group G. After that frame is delivered on the open session, run catch-up(G, M).
+The codebase delivers group frames one-way: the worker dials a member, writes
+the frame, and closes the session (no client-side read loop). Catch-up follows
+that grain — the dialer **advertises** a digest, and the receiver **enqueues**
+whatever the dialer is missing into the normal group send queue, delivered on
+its own next worker tick. No same-session round-trip; reconciliation is
+**bidirectional over repeated dials** (eventually complete).
 
-catch-up over the open 1:1 session (symmetric anti-entropy):
+```
+Trigger: the worker dials member M to deliver a queued group frame for group G.
+After that frame is written on the session, the dialer (A) also writes its
+digest, then closes as usual:
   A -> M : GROUP:<id>:<epoch>:DIGEST:<1:1-secret-enc{digest of G}>
-  M, on DIGEST:
-    1. LWW-merge A's member list into M's (ApplyMember per entry)
-    2. push to A every MSG/REACT M has that A's digest omits,
-       filtered to frame_ts >= A's join time (no-backfill)
-    3. reply with M's own DIGEST
-    4. if A.epoch < M.epoch AND A is active in M's merged list:
-         send A a fresh KEY (1:1-enc) for M's current epoch
-  A, on M's DIGEST: same four steps toward M.
 
-Best-effort: catch-up runs after primary delivery and never blocks or fails it.
-Any error is logged and dropped.
+M, on receiving DIGEST (in handleGroupFrame, no reply on this session):
+  1. LWW-merge A's member list into M's (ApplyMember per entry)
+  2. for every MSG/REACT M has that A's digest omits, within the window and with
+     frame_ts >= A's join time (no-backfill): enqueue it to A via the normal
+     group send queue (queueGroupFrame) -> delivered on M's next worker tick
+  3. if A.epoch < M.epoch AND A is active in M's merged list:
+     enqueue a fresh KEY (1:1-enc) to A for M's current epoch
+
+The reverse gap (what M is missing) fills when M next dials A and sends M's own
+digest. Over repeated group sends, both sides fully reconcile.
+
+Best-effort: the digest write runs after primary delivery and never blocks or
+fails it. Any error is logged and dropped. Enqueued pushes ride the existing
+retry/backoff path.
 ```
 
-No host: each side reconciles directly with the peer it already connected to.
-Idempotent: pushes re-enter `handleGroupFrame` and are deduped (messages by
-`(group_id,msg_id)`, reactions by reaction LWW, membership by member LWW).
+No host: each side reconciles directly with peers it already connects to.
+Idempotent: enqueued pushes re-enter `handleGroupFrame` on arrival and are
+deduped (messages by `(group_id,msg_id)`, reactions by reaction LWW, membership
+by member LWW). Pushing the same frame twice is harmless.
 
 ## Wire Protocol
 
@@ -117,17 +128,17 @@ interval (the latest `change_ts` is the readd time). Documented limitation.
 
 ## Epoch / Re-key Reconciliation
 
-If M missed a `REMOVE` that bumped the epoch, M lacks the new key and cannot
-decrypt new messages. On receiving M's DIGEST, A compares `M.epoch` (from M's
-digest) to A's current epoch:
+If a member missed a `REMOVE` that bumped the epoch, they lack the new key and
+cannot decrypt new messages. When the receiver M handles A's DIGEST, M compares
+`A.epoch` (from A's digest) to M's current epoch:
 
-- `M.epoch < A.epoch` **and** M is `active` in A's post-merge member list →
-  A sends M a fresh `KEY` (1:1-encrypted) for A's current epoch. M installs it
-  via the existing `SetGroupKey`-last-write path.
-- M `removed` in A's list → A sends nothing. M stays cryptographically locked out.
+- `A.epoch < M.epoch` **and** A is `active` in M's post-merge member list →
+  M enqueues a fresh `KEY` (1:1-encrypted) to A for M's current epoch. A installs
+  it via the existing `SetGroupKey`-last-write path on delivery.
+- A `removed` in M's list → M enqueues nothing. A stays cryptographically locked out.
 
-Symmetric: whichever side is ahead supplies the key. Only active members are
-ever re-keyed.
+Bidirectional over repeated dials: whichever side is ahead supplies the key when
+it receives the other's digest. Only active members are ever re-keyed.
 
 ## Membership Convergence
 
@@ -168,11 +179,12 @@ reaction keys + member list"), placed in `core/storage/group.go` or
   build/parse via the existing `BuildFrame`/`ParseFrame` with the 1:1-secret
   encryption variant used by `INVITE`/`KEY`.
 - `core/mobile/mobile.go` — `buildDigest(groupID) DigestPayload`; a `SubDigest`
-  case in `handleGroupFrame` that: (1) LWW-merges members, (2) pushes missing
-  `MSG`/`REACT` filtered by peer join-time, (3) replies with own digest,
-  (4) resends `KEY` if peer is behind epoch and active.
-- `core/queue/worker.go` — after a group frame delivers on the open session,
-  invoke the catch-up exchange for that `(group, member)` (best-effort).
+  case in `handleGroupFrame` that: (1) LWW-merges members, (2) enqueues missing
+  `MSG`/`REACT` to the dialer (via `queueGroupFrame`) filtered by peer join-time,
+  (3) enqueues a `KEY` if the dialer is behind epoch and active.
+- `core/queue/worker.go` — after a group frame is written to a member, also write
+  that member's `DIGEST` for the same group on the same session, best-effort
+  (errors logged, never failing the primary send).
 - No UI changes.
 
 ## Testing
@@ -184,8 +196,9 @@ reaction keys + member list"), placed in `core/storage/group.go` or
 - Member LWW via digest: a newer `change_ts` flips status; older is ignored.
 
 **Go integration:** extend the loopback `HandleMessages` test — a peer sends a
-`DIGEST`; verify the handler pushes back exactly the frames the peer omitted and
-replies with its own digest.
+`DIGEST`; verify the receiver enqueues exactly the missing frames into the group
+send queue (`ReadGroupSends`), plus a `KEY` when the peer is behind epoch and
+active.
 
 **Manual (3-device 4 KB AVD):** A & B online, C offline. A sends 3 messages and a
 reaction (C misses them). C comes online; B sends a group message (dials C) →
