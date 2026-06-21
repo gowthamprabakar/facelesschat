@@ -12,7 +12,7 @@ import mobile.Mobile
 
 @Composable
 fun SettingsScreen(nav: Navigator) {
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val scope = rememberCoroutineScope()
     var confirm by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf("") }
 
