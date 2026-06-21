@@ -128,6 +128,7 @@ func StartTor() error {
 	go queue.NewWorker(store, dialer).Run(svcCtx)
 	go acceptLoop()
 	transport.OnGroup = handleGroupFrame
+	queue.BuildDigestFrame = buildDigestFrame
 
 	setStatus("Ready")
 	log.Printf("Onion: %s", svc.OnionAddress())
@@ -613,6 +614,14 @@ func kickGroupDelivery() {
 				payload = payload[len(prefix):]
 			}
 			if session.WriteMessage(protocol.NewMessage(protocol.TypeGroup, payload)) == nil {
+				if df, derr := buildDigestFrame(gid, e.Target); derr == nil {
+					const prefix = "GROUP:"
+					db := df
+					if len(db) > len(prefix) && db[:len(prefix)] == prefix {
+						db = db[len(prefix):]
+					}
+					session.WriteMessage(protocol.NewMessage(protocol.TypeGroup, db)) // best-effort
+				}
 				store.RemoveGroupSend(gid, e.MsgID, e.Target)
 			}
 			session.Close()
