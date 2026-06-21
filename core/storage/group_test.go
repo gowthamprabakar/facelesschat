@@ -1,0 +1,61 @@
+package storage
+
+import "testing"
+
+func TestGroupStorage(t *testing.T) {
+	s, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	gid := "abc123abc123abc123abc123abc12300"
+	meta := &GroupMeta{
+		ID: gid, Name: "crew", CreatedAt: 1, Epoch: 0,
+		KeysByEpoch: map[string]string{},
+		Members: []GroupMember{
+			{Onion: "me.onion", Status: "active", ChangeTS: 1},
+			{Onion: "bob.onion", Status: "active", ChangeTS: 1},
+		},
+	}
+	if err := s.CreateGroupMeta(meta); err != nil {
+		t.Fatal(err)
+	}
+
+	// key round-trips through device-key encryption at rest
+	if err := s.SetGroupKey(gid, 0, "deadbeef"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GroupKey(gid, 0)
+	if err != nil || got != "deadbeef" {
+		t.Fatalf("GroupKey = %q, %v", got, err)
+	}
+	// stored value must be encrypted, not the raw key
+	rm, _ := s.ReadGroupMeta(gid)
+	if rm.KeysByEpoch["0"] == "deadbeef" {
+		t.Fatal("group key stored in plaintext")
+	}
+
+	// messages: append + dedup by id + ts order
+	s.AppendGroupMessage(gid, &GroupMessage{ID: "m2", Sender: "bob.onion", Dir: "in", Type: "text", Body: "two", TS: 20})
+	s.AppendGroupMessage(gid, &GroupMessage{ID: "m1", Sender: "me.onion", Dir: "out", Type: "text", Body: "one", TS: 10})
+	s.AppendGroupMessage(gid, &GroupMessage{ID: "m1", Sender: "me.onion", Dir: "out", Type: "text", Body: "one", TS: 10}) // dup
+	msgs, _ := s.ReadGroupMessages(gid)
+	if len(msgs) != 2 || msgs[0].ID != "m1" || msgs[1].ID != "m2" {
+		t.Fatalf("messages = %+v", msgs)
+	}
+
+	// send queue: append two targets, remove one
+	s.AppendGroupSend(gid, &GroupSendEntry{MsgID: "m1", Target: "bob.onion", Frame: "F"})
+	s.AppendGroupSend(gid, &GroupSendEntry{MsgID: "m1", Target: "cara.onion", Frame: "F"})
+	if q, _ := s.ReadGroupSends(gid); len(q) != 2 {
+		t.Fatalf("queue = %d", len(q))
+	}
+	s.RemoveGroupSend(gid, "m1", "bob.onion")
+	q, _ := s.ReadGroupSends(gid)
+	if len(q) != 1 || q[0].Target != "cara.onion" {
+		t.Fatalf("after remove = %+v", q)
+	}
+
+	if gs, _ := s.ListGroups(); len(gs) != 1 || gs[0] != gid {
+		t.Fatalf("ListGroups = %v", gs)
+	}
+}
