@@ -30,6 +30,8 @@ fun ChatScreen(nav: Navigator, onion: String) {
     var input by remember { mutableStateOf("") }
     var err by remember { mutableStateOf("") }
 
+    val scrollState = rememberScrollState()
+
     LaunchedEffect(onion) {
         while (true) {
             msgs = Repo.messages(onion)
@@ -38,13 +40,15 @@ fun ChatScreen(nav: Navigator, onion: String) {
         }
     }
 
+    LaunchedEffect(msgs.size) { scrollState.animateScrollTo(scrollState.maxValue) }
+
     TermScaffold {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             TermText("< back", modifier = Modifier.clickable { nav.back() })
             TermText(onion.take(16) + "…", color = Term.dim)
         }
         TermDivider()
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+        Column(Modifier.weight(1f).verticalScroll(scrollState)) {
             for (m in msgs) {
                 when (m.type) {
                     "voice" -> TermText("[${hhmm(m.ts)}] ${if (m.dir=="out") "→" else "←"} ▶ voice note", color = Term.dim)
@@ -60,8 +64,8 @@ fun ChatScreen(nav: Navigator, onion: String) {
         }
         TermDivider()
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            TermText("🎤", modifier = Modifier.clickable { nav.go(Screen.VoiceRecord) }.padding(end = 8.dp))
-            TermText("📎", modifier = Modifier.clickable { nav.go(Screen.ImageAttach(onion)) }.padding(end = 8.dp))
+            TermText("🎤", modifier = Modifier.padding(end = 8.dp).clickable { nav.go(Screen.VoiceRecord) })
+            TermText("📎", modifier = Modifier.padding(end = 8.dp).clickable { nav.go(Screen.ImageAttach(onion)) })
             TermField(input, { input = it }, "message…", Modifier.weight(1f))
             TermButton("send", {
                 val t = input.trim()
