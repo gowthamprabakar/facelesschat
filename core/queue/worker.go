@@ -8,12 +8,12 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/terminalphone-chat/core/crypto"
 	"github.com/terminalphone-chat/core/protocol"
 	"github.com/terminalphone-chat/core/storage"
+	"github.com/terminalphone-chat/core/tor"
 	"github.com/terminalphone-chat/core/transport"
 )
 
@@ -115,25 +115,33 @@ func SyncQueue(session *transport.Session, store *storage.Store, peerOnion strin
 		syncPayload := fmt.Sprintf("%s:%s:%d:%s", msg.ID, msg.Type, msg.TS, b64Payload)
 		syncMsg := protocol.NewMessage(protocol.TypeSync, syncPayload)
 
-		if session.HMAC {
-			syncMsg.Raw = crypto.HMACSign(syncMsg.Raw, secret)
-		}
-
 		if err := session.WriteMessage(syncMsg); err != nil {
 			log.Printf("SYNC send error for %s: %v", msg.ID, err)
 			result.Failed++
 			continue
 		}
 
-		// Wait for ACK
+		// Wait for ACK (matched by id) or REJECT (permanent — do not retry).
 		session.SetReadDeadline(time.Now().Add(ACKTimeout))
 		ackMsg, ackErr := session.Recv()
-		if ackErr == nil && ackMsg != nil && ackMsg.Type == protocol.TypeACK && ackMsg.Payload == msg.ID {
+		switch {
+		case ackErr == nil && ackMsg != nil && ackMsg.Type == protocol.TypeACK && ackMsg.Payload == msg.ID:
 			store.RemoveFromQueue(peerOnion, msg.ID)
 			msg.Status = storage.StatusDelivered
 			store.AppendMessage(peerOnion, msg)
 			result.Delivered++
-		} else {
+		case ackErr == nil && ackMsg != nil && ackMsg.Type == protocol.TypeReject &&
+			len(ackMsg.Fields) >= 1 && ackMsg.Fields[0] == msg.ID:
+			reason := "rejected"
+			if len(ackMsg.Fields) >= 2 {
+				reason = ackMsg.Fields[1]
+			}
+			store.RemoveFromQueue(peerOnion, msg.ID)
+			msg.Status = storage.StatusFailed
+			store.AppendMessage(peerOnion, msg)
+			log.Printf("SYNC rejected %s: %s", msg.ID, reason)
+			result.Failed++
+		default:
 			result.Failed++
 		}
 	}
@@ -141,81 +149,12 @@ func SyncQueue(session *transport.Session, store *storage.Store, peerOnion strin
 	return result, nil
 }
 
-// HandleIncomingSync processes SYNC messages from a remote peer.
-// Returns the decoded and stored message, or nil if the message was a duplicate.
-func HandleIncomingSync(syncMsg *protocol.Message, store *storage.Store, secret string) (*storage.Message, error) {
-	// SYNC format: <msg_id>:<type>:<ts>:<b64_payload>
-	fields := syncMsg.Fields
-	if len(fields) < 4 {
-		return nil, fmt.Errorf("malformed SYNC: expected 4 fields, got %d", len(fields))
-	}
-
-	msgID := fields[0]
-	msgType := fields[1]
-	// ts := fields[2] — used for ordering
-	b64Payload := fields[3]
-
-	// Check for duplicate
-	existing, err := store.ReadMessages("") // need peer onion — caller provides context
-	_ = existing
-	_ = err
-
-	// Decrypt payload
-	encBytes, err := base64.StdEncoding.DecodeString(b64Payload)
-	if err != nil {
-		return nil, fmt.Errorf("SYNC base64 decode: %w", err)
-	}
-
-	plain, err := crypto.Decrypt(encBytes, secret)
-	if err != nil {
-		return nil, fmt.Errorf("SYNC decrypt: %w", err)
-	}
-
-	msg := &storage.Message{
-		ID:     msgID,
-		Dir:    "in",
-		Type:   msgType,
-		TS:     0, // parsed from ts field
-		Status: storage.StatusDelivered,
-	}
-
-	switch msgType {
-	case "text":
-		msg.Body = string(plain)
-	case "voice":
-		msg.Type = "voice"
-		msg.File = "" // path set by caller
-	case "image":
-		msg.Type = "image"
-		msg.File = "" // path set by caller
-	}
-
-	// Parse timestamp
-	if ts, parseErr := fmt.Sscanf(fields[2], "%d", &msg.TS); parseErr != nil || ts != 1 {
-		msg.TS = time.Now().UnixMilli()
-	}
-
-	return msg, nil
-}
-
-// Canonical onion form: directory names from ListConvs() already include
-// the ".onion" suffix (added by sanitizeOnion in storage). Dial sites
-// must NOT append ".onion" a second time.
-
 // Worker runs the retry loop, attempting to deliver queued messages.
+// Peer dial addresses are built via tor.DialAddr (the single normalization point);
+// conv directory names from ListConvs() already carry the ".onion" suffix.
 type Worker struct {
 	store  *storage.Store
 	dialer *transport.Dialer
-}
-
-// dialAddr builds a dial address from a canonical onion (already has .onion).
-// Backstop: if the onion already ends with .onion.onion, log loudly and strip.
-func dialAddr(onion string) string {
-	if strings.Contains(onion, ".onion.onion") {
-		log.Printf("ERROR: double .onion in address %q — stripping to single", onion)
-		onion = strings.ReplaceAll(onion, ".onion.onion", ".onion")
-	}
-	return onion + ":7777"
 }
 
 // NewWorker creates a new retry Worker.
@@ -275,7 +214,7 @@ func (w *Worker) tick(ctx context.Context) {
 			continue
 		}
 
-		session, err := w.dialer.Dial(ctx, dialAddr(onion), secret)
+		session, err := w.dialer.Dial(ctx, tor.DialAddr(onion), secret)
 		if err != nil {
 			for _, msg := range queue {
 				if msg.NextTry <= now {
@@ -286,35 +225,24 @@ func (w *Worker) tick(ctx context.Context) {
 			continue
 		}
 
-		// Batch deliver all queued messages in one session
-		delivered := 0
-		for _, msg := range queue {
+		// Deliver via SYNC: carries msg_id so the receiver dedups, and ACK is
+		// matched by id. Delivered + rejected entries are removed from the queue.
+		result, syncErr := SyncQueue(session, w.store, onion)
+		session.Close()
+		if syncErr != nil {
+			log.Printf("Retry: SYNC error for %s: %v", onion, syncErr)
+		}
 
-			if err := session.SendMessage(msg.Body); err != nil {
-				session.Close()
-				w.scheduleRetry(onion, msg)
-				session = nil
-				break
-			}
-
-			// Wait for ACK
-			session.SetReadDeadline(time.Now().Add(ACKTimeout))
-			ackMsg, ackErr := session.Recv()
-			if ackErr == nil && ackMsg != nil && ackMsg.Type == protocol.TypeACK {
-				w.store.RemoveFromQueue(onion, msg.ID)
-				msg.Status = storage.StatusDelivered
-				w.store.AppendMessage(onion, msg)
-				delivered++
-			} else {
+		// Reschedule whatever is still queued and due (got no response this round).
+		remaining, _ := w.store.ReadQueue(onion)
+		now = time.Now().UnixMilli()
+		for _, msg := range remaining {
+			if msg.NextTry <= now {
 				w.scheduleRetry(onion, msg)
 			}
 		}
-
-		if session != nil {
-			session.Close()
-		}
-		if delivered > 0 {
-			log.Printf("Retry: delivered %d messages to %s", delivered, onion)
+		if result != nil && result.Delivered > 0 {
+			log.Printf("Retry: delivered %d messages to %s", result.Delivered, onion)
 		}
 	}
 }

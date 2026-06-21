@@ -15,7 +15,6 @@ import (
 	"time"
 
 	bineTor "github.com/cretz/bine/tor"
-	libtor "github.com/alexballas/go-libtor"
 	"golang.org/x/net/proxy"
 )
 
@@ -41,6 +40,7 @@ type StartConfig struct {
 	ListenPort  int
 	IdentityDir string
 	OnionKey    []byte
+	TorPath     string // path to the prebuilt tor binary (nativeLibraryDir/libtor.so)
 }
 
 // Start launches an embedded Tor process via go-libtor and publishes an onion service.
@@ -97,11 +97,12 @@ func Start(ctx context.Context, conf *StartConfig) (*Service, error) {
 	torrcPath := filepath.Join(conf.DataDir, "torrc")
 	torrc := fmt.Sprintf(`SocksPort %d
 HiddenServiceDir %s
-HiddenServicePort 7777 127.0.0.1:%d
+HiddenServicePort %d 127.0.0.1:%d
 Log notice file %s
 `,
 		conf.SocksPort,
 		hiddenDir,
+		OnionPort,
 		conf.ListenPort,
 		filepath.Join(conf.DataDir, "tor.log"),
 	)
@@ -109,18 +110,21 @@ Log notice file %s
 		return nil, fmt.Errorf("write torrc: %w", err)
 	}
 
-	// Start embedded Tor via go-libtor.
-	log.Printf("Starting embedded Tor (go-libtor)...")
+	// Start the prebuilt tor binary (shipped as nativeLibraryDir/libtor.so) as a
+	// child process via bine. No embedded/cgo Tor — keeps the gomobile .aar pure Go.
+	if conf.TorPath == "" {
+		return nil, fmt.Errorf("TorPath required: pass the path to the bundled libtor.so")
+	}
+	log.Printf("Starting Tor binary: %s", conf.TorPath)
 	t, err := bineTor.Start(ctx, &bineTor.StartConf{
-		ProcessCreator:         libtor.Creator,
-		TorrcFile:              torrcPath,
-		DataDir:                conf.DataDir,
-		UseEmbeddedControlConn: true,
-		NoAutoSocksPort:        true,
-		EnableNetwork:          true,
+		ExePath:         conf.TorPath,
+		TorrcFile:       torrcPath,
+		DataDir:         conf.DataDir,
+		NoAutoSocksPort: true,
+		EnableNetwork:   true,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("start embedded Tor: %w", err)
+		return nil, fmt.Errorf("start Tor binary: %w", err)
 	}
 	svc.t = t
 

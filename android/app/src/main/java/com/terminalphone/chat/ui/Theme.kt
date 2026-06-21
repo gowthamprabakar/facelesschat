@@ -1,0 +1,90 @@
+package com.terminalphone.chat.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+object Term {
+    val bg = Color(0xFF000000)
+    val green = Color(0xFF33FF66)
+    val dim = Color(0xFF1F8A4C)
+    val amber = Color(0xFFFFB000)
+    val red = Color(0xFFFF5555)
+    val mono = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 14.sp, color = green)
+}
+
+@Composable
+fun TermScaffold(content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        modifier = Modifier.fillMaxSize().background(Term.bg).padding(16.dp),
+        content = content
+    )
+}
+
+@Composable
+fun TermText(text: String, color: Color = Term.green, modifier: Modifier = Modifier) {
+    Text(text = text, color = color, style = Term.mono, modifier = modifier)
+}
+
+@Composable
+fun SectionHeader(text: String) {
+    Text(
+        text = text.uppercase(),
+        color = Term.dim,
+        style = Term.mono,
+        modifier = Modifier.padding(top = 12.dp, bottom = 4.dp)
+    )
+}
+
+@Composable
+fun TermDivider() {
+    Text("──────────────────────────────", color = Term.dim, style = Term.mono)
+}
+
+@Composable
+fun TermButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Text(
+        text = "[$label]",
+        color = Term.green,
+        style = Term.mono,
+        modifier = modifier
+            .border(1.dp, Term.dim)
+            .clickable { onClick() }
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+    )
+}
+
+@Composable
+fun TermField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    singleLine: Boolean = true,
+) {
+    BasicTextField(
+        value = value,
+        onValueChange = onValueChange,
+        singleLine = singleLine,
+        textStyle = Term.mono,
+        cursorBrush = SolidColor(Term.green),
+        modifier = modifier.border(1.dp, Term.dim).padding(horizontal = 8.dp, vertical = 8.dp),
+        decorationBox = { inner ->
+            if (value.isEmpty()) TermText(placeholder, color = Term.dim)
+            inner()
+        },
+    )
+}
+
+fun Modifier.clickableBack(nav: Navigator): Modifier = this.clickable { nav.back() }

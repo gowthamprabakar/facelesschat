@@ -85,18 +85,19 @@ type Message struct {
 	Body     string `json:"body,omitempty"` // Text body
 	File     string `json:"file,omitempty"` // Relative path to media file
 	Duration int    `json:"duration,omitempty"`
-	TS       int64  `json:"ts"`             // Unix milliseconds
+	TS       int64  `json:"ts"` // Unix milliseconds
 	Status   string `json:"status"`
-	Attempts int    `json:"attempts,omitempty"`       // Retry counter
+	Attempts int    `json:"attempts,omitempty"`        // Retry counter
 	NextTry  int64  `json:"next_attempt_ts,omitempty"` // Next retry time (unix ms)
 }
 
 // ConversationMeta stores per-conversation metadata.
 type ConversationMeta struct {
-	DisplayName string `json:"display_name"`
-	CreatedAt   int64  `json:"created_at"`
-	SecretEnc   string `json:"shared_secret_encrypted"` // encrypted with master key (future)
-	SecretPlain string `json:"-"`                       // not persisted in meta.json
+	DisplayName   string `json:"display_name"`
+	CreatedAt     int64  `json:"created_at"`
+	SecretEnc     string `json:"shared_secret_encrypted"` // encrypted with master key (future)
+	SecretPlain   string `json:"-"`                       // not persisted in meta.json
+	LastReadCount int    `json:"last_read_count,omitempty"` // incoming msgs marked read
 }
 
 // Store manages message storage for all conversations.
@@ -184,6 +185,122 @@ func (s *Store) ReadMeta(onion string) (*ConversationMeta, error) {
 		return nil, err
 	}
 	return meta, nil
+}
+
+// SetDisplayName sets the conversation nickname (meta.DisplayName).
+func (s *Store) SetDisplayName(onion, name string) error {
+	meta, err := s.ReadMeta(onion)
+	if err != nil {
+		meta = &ConversationMeta{CreatedAt: time.Now().UnixMilli()}
+	}
+	meta.DisplayName = name
+	return s.WriteMeta(onion, meta)
+}
+
+// IncomingCount returns the number of stored incoming messages.
+func (s *Store) IncomingCount(onion string) (int, error) {
+	msgs, err := s.ReadMessages(onion)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, m := range msgs {
+		if m.Dir == "in" {
+			n++
+		}
+	}
+	return n, nil
+}
+
+// SetLastRead marks all current incoming messages as read.
+func (s *Store) SetLastRead(onion string) error {
+	n, err := s.IncomingCount(onion)
+	if err != nil {
+		return err
+	}
+	meta, err := s.ReadMeta(onion)
+	if err != nil {
+		meta = &ConversationMeta{CreatedAt: time.Now().UnixMilli()}
+	}
+	meta.LastReadCount = n
+	return s.WriteMeta(onion, meta)
+}
+
+// Unread returns incoming messages not yet marked read.
+func (s *Store) Unread(onion string) (int, error) {
+	n, err := s.IncomingCount(onion)
+	if err != nil {
+		return 0, err
+	}
+	meta, err := s.ReadMeta(onion)
+	if err != nil {
+		return n, nil
+	}
+	u := n - meta.LastReadCount
+	if u < 0 {
+		u = 0
+	}
+	return u, nil
+}
+
+// LastMessage returns the newest message (by ts), or nil if none.
+func (s *Store) LastMessage(onion string) (*Message, error) {
+	msgs, err := s.ReadMessages(onion)
+	if err != nil || len(msgs) == 0 {
+		return nil, err
+	}
+	return msgs[len(msgs)-1], nil
+}
+
+// ClearMessages truncates the message log and queue for a conversation,
+// keeping meta (contact + secret) intact.
+func (s *Store) ClearMessages(onion string) error {
+	dir := s.ConvDir(onion)
+	for _, name := range []string{"messages.jsonl", "queue.jsonl"} {
+		p := filepath.Join(dir, name)
+		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	// Reset read counter so a future incoming message isn't pre-counted as read.
+	if meta, err := s.ReadMeta(onion); err == nil {
+		meta.LastReadCount = 0
+		if err := s.WriteMeta(onion, meta); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ConvSummary is a one-line conversation summary for the Home list.
+type ConvSummary struct {
+	Onion    string `json:"onion"`
+	Nickname string `json:"nickname"`
+	LastBody string `json:"last_body"`
+	LastDir  string `json:"last_dir"`
+	LastTS   int64  `json:"last_ts"`
+	Unread   int    `json:"unread"`
+}
+
+// ListConversationSummaries returns a summary per conversation.
+func (s *Store) ListConversationSummaries() ([]ConvSummary, error) {
+	convs, err := s.ListConvs()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ConvSummary, 0, len(convs))
+	for _, onion := range convs {
+		cs := ConvSummary{Onion: onion}
+		if meta, err := s.ReadMeta(onion); err == nil {
+			cs.Nickname = meta.DisplayName
+		}
+		if last, _ := s.LastMessage(onion); last != nil {
+			cs.LastBody, cs.LastDir, cs.LastTS = last.Body, last.Dir, last.TS
+		}
+		cs.Unread, _ = s.Unread(onion)
+		out = append(out, cs)
+	}
+	return out, nil
 }
 
 // SetSecret encrypts and stores a per-conversation shared secret.

@@ -27,6 +27,14 @@ import (
 
 const defaultCipher = "aes-256-cbc"
 
+// maxTextBytes is the raw text message size limit (spec: 4 KB). Enforced at
+// send time; the receiver also rejects oversized SYNC payloads.
+const maxTextBytes = 4096
+
+// maxTextB64 is the base64 ceiling for a 4 KB text payload (incl. OpenSSL salt
+// header). The receiver REJECTs any text MSG/SYNC larger than this.
+const maxTextB64 = 5500
+
 func main() {
 	if len(os.Args) < 2 {
 		runTUI()
@@ -90,9 +98,9 @@ Script mode commands (one per line):
 // ============================================================================
 
 var (
-	tuiDataDir  string
-	tuiSocks    int
-	tuiPort     int
+	tuiDataDir string
+	tuiSocks   int
+	tuiPort    int
 )
 
 func runTUI() {
@@ -100,7 +108,7 @@ func runTUI() {
 	fs := flag.NewFlagSet("tpchat", flag.ExitOnError)
 	fs.StringVar(&tuiDataDir, "datadir", home+"/.terminalphone", "Data directory")
 	fs.IntVar(&tuiSocks, "socks", tor.DefaultSocksPort, "Tor SOCKS5 port")
-	fs.IntVar(&tuiPort, "port", tor.DefaultListenPort, "Onion service listen port")
+	fs.IntVar(&tuiPort, "port", tor.DefaultListenPort, "Local TCP target for the onion service (peers always dial :7777)")
 	fs.Parse(os.Args[1:])
 
 	p := tea.NewProgram(initialModel())
@@ -128,12 +136,12 @@ func idleTimeout() time.Duration {
 }
 
 type model struct {
-	ctx      context.Context
-	cancel   context.CancelFunc
-	svc      *tor.Service
-	store    *storage.Store
-	ln       *transport.Listener
-	dialer   *transport.Dialer
+	ctx    context.Context
+	cancel context.CancelFunc
+	svc    *tor.Service
+	store  *storage.Store
+	ln     *transport.Listener
+	dialer *transport.Dialer
 
 	screen   string
 	contacts []string
@@ -168,9 +176,9 @@ func (m *model) startTor() {
 	var err error
 	m.svc, err = tor.Start(m.ctx, &tor.StartConfig{
 		IdentityDir: tuiDataDir + "/identity",
-		DataDir:    tuiDataDir + "/tor",
-		SocksPort:  tuiSocks,
-		ListenPort: tuiPort,
+		DataDir:     tuiDataDir + "/tor",
+		SocksPort:   tuiSocks,
+		ListenPort:  tuiPort,
 	})
 	if err != nil {
 		m.events <- statusMsg(fmt.Sprintf("Tor error: %v", err))
@@ -183,16 +191,19 @@ func (m *model) startTor() {
 		return
 	}
 
-	m.ln, err = transport.StartListener(m.svc, tuiPort, m.svc.OnionID(), defaultCipher, false, "")
+	m.ln, err = transport.StartListener(m.svc, tuiPort, m.svc.OnionID(), defaultCipher, "")
 	if err != nil {
 		m.events <- statusMsg(fmt.Sprintf("Listener error: %v", err))
 		return
 	}
 
-	m.dialer = transport.NewDialer(m.svc, m.svc.OnionID(), defaultCipher, false)
+	m.dialer = transport.NewDialer(m.svc, m.svc.OnionID(), defaultCipher)
 
 	contacts, _ := m.store.ListConvs()
 	m.contacts = contacts
+
+	// Flush queued outgoing messages to peers as they come online.
+	go queue.NewWorker(m.store, m.dialer).Run(m.ctx)
 
 	go m.acceptLoop()
 	m.events <- torReadyMsg{onion: m.svc.OnionID()}
@@ -267,6 +278,75 @@ func (m *model) handleSession(session *transport.Session) {
 			m.events <- msgReceived{msg: stored}
 			session.SendAck(stored.ID)
 
+		case protocol.TypeSync:
+			// SYNC:<msg_id>:<type>:<ts>:<b64_payload> — offline-delivered message.
+			// ponytail: mirrors handleDaemonSession's SYNC path; unify if a 3rd consumer appears.
+			fields := msg.Fields
+			if len(fields) < 4 {
+				continue
+			}
+			syncID, syncType := fields[0], fields[1]
+			var syncTS int64
+			fmt.Sscanf(fields[2], "%d", &syncTS)
+
+			if syncType == "text" && len(fields[3]) > maxTextB64 {
+				session.WriteMessage(protocol.NewMessage(protocol.TypeReject,
+					fmt.Sprintf("%s:%s", syncID, "size_exceeded")))
+				continue
+			}
+
+			existing, _ := m.store.ReadMessages(peerOnion)
+			dup := false
+			for _, em := range existing {
+				if em.ID == syncID {
+					dup = true
+					break
+				}
+			}
+			if dup {
+				session.SendAck(syncID)
+				continue
+			}
+
+			encBytes, err := base64.StdEncoding.DecodeString(fields[3])
+			if err != nil {
+				continue
+			}
+			plain, err := crypto.Decrypt(encBytes, peerSecret)
+			if err != nil {
+				continue
+			}
+			stored := &storage.Message{
+				ID: syncID, Dir: "in", Type: syncType, TS: syncTS,
+				Status: storage.StatusDelivered,
+			}
+			if syncType == "text" {
+				stored.Body = string(plain)
+			}
+			m.store.AppendMessage(peerOnion, stored)
+			m.events <- msgReceived{msg: stored}
+			session.SendAck(stored.ID)
+
+		case protocol.TypeACK:
+			m.store.RemoveFromQueue(peerOnion, msg.Payload)
+			delivered := &storage.Message{
+				ID: msg.Payload, Dir: "out", Status: storage.StatusDelivered,
+				TS: time.Now().UnixMilli(),
+			}
+			m.store.AppendMessage(peerOnion, delivered)
+			m.events <- msgReceived{msg: delivered}
+
+		case protocol.TypeReject:
+			if f := msg.Fields; len(f) >= 2 {
+				m.store.RemoveFromQueue(peerOnion, f[0])
+				failed := &storage.Message{
+					ID: f[0], Dir: "out", Status: storage.StatusFailed,
+					Body: "REJECT: " + f[1], TS: time.Now().UnixMilli(),
+				}
+				m.store.AppendMessage(peerOnion, failed)
+				m.events <- msgReceived{msg: failed}
+			}
+
 		case protocol.TypePing:
 			session.SendPing()
 
@@ -279,6 +359,10 @@ func (m *model) handleSession(session *transport.Session) {
 func (m *model) sendMessage(text string) {
 	if m.convWith == "" {
 		m.status = "No conversation selected"
+		return
+	}
+	if len(text) > maxTextBytes {
+		m.status = fmt.Sprintf("Message too long (%d > %d bytes)", len(text), maxTextBytes)
 		return
 	}
 	now := time.Now().UnixMilli()
@@ -301,7 +385,7 @@ func (m *model) sendMessage(text string) {
 			m.events <- statusMsg(fmt.Sprintf("Secret error: %v", secErr))
 			return
 		}
-		session, err := m.dialer.Dial(m.ctx, m.convWith+".onion:7777", secret)
+		session, err := m.dialer.Dial(m.ctx, tor.DialAddr(m.convWith), secret)
 		if err != nil {
 			m.store.AppendQueue(m.convWith, stored)
 			m.events <- statusMsg(fmt.Sprintf("Queued (peer offline): %v", err))
@@ -321,8 +405,8 @@ func (m *model) sendMessage(text string) {
 	}()
 }
 
-func (m *model) Init() tea.Cmd                           { return m.waitForEvent }
-func (m *model) waitForEvent() tea.Msg                    { return <-m.events }
+func (m *model) Init() tea.Cmd         { return m.waitForEvent }
+func (m *model) waitForEvent() tea.Msg { return <-m.events }
 
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
@@ -470,7 +554,7 @@ func runDaemonCmd() {
 	fs := flag.NewFlagSet("daemon", flag.ExitOnError)
 	fs.StringVar(&dataDir, "datadir", home+"/.terminalphone", "Data directory")
 	fs.StringVar(&socksPort, "socks", "9050", "Tor SOCKS5 port")
-	fs.StringVar(&listenPort, "port", "7777", "Onion service listen port")
+	fs.StringVar(&listenPort, "port", "7777", "Local TCP target for the onion service (peers always dial :7777)")
 	fs.Parse(os.Args[2:])
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -486,9 +570,9 @@ func runDaemonCmd() {
 
 	svc, err := tor.Start(ctx, &tor.StartConfig{
 		IdentityDir: dataDir + "/identity",
-		DataDir:    dataDir + "/tor",
-		SocksPort:  atoi(socksPort, tor.DefaultSocksPort),
-		ListenPort: atoi(listenPort, tor.DefaultListenPort),
+		DataDir:     dataDir + "/tor",
+		SocksPort:   atoi(socksPort, tor.DefaultSocksPort),
+		ListenPort:  atoi(listenPort, tor.DefaultListenPort),
 	})
 	if err != nil {
 		log.Fatalf("Tor: %v", err)
@@ -500,14 +584,14 @@ func runDaemonCmd() {
 		log.Fatalf("Storage: %v", err)
 	}
 
-	ln, err := transport.StartListener(svc, atoi(listenPort, tor.DefaultListenPort), svc.OnionID(), defaultCipher, false, "")
+	ln, err := transport.StartListener(svc, atoi(listenPort, tor.DefaultListenPort), svc.OnionID(), defaultCipher, "")
 	if err != nil {
 		log.Fatalf("Listener: %v", err)
 	}
 	defer ln.Close()
 
 	// Start retry worker
-	dialer := transport.NewDialer(svc, svc.OnionID(), defaultCipher, false)
+	dialer := transport.NewDialer(svc, svc.OnionID(), defaultCipher)
 	rw := queue.NewWorker(store, dialer)
 	go rw.Run(ctx)
 
@@ -560,9 +644,9 @@ func handleDaemonSession(session *transport.Session, store *storage.Store) {
 		switch msg.Type {
 		case protocol.TypeMSG:
 			// Size check: max 4 KB raw → ~5.5 KB base64
-			if len(msg.Payload) > 5500 {
+			if len(msg.Payload) > maxTextB64 {
 				log.Printf("[%s] REJECT size_exceeded sending to peer", peerOnion)
-					session.WriteMessage(protocol.NewMessage(protocol.TypeReject,
+				session.WriteMessage(protocol.NewMessage(protocol.TypeReject,
 					fmt.Sprintf("%s:%s", "unknown", "size_exceeded")))
 				continue
 			}
@@ -597,6 +681,15 @@ func handleDaemonSession(session *transport.Session, store *storage.Store) {
 			syncType := fields[1]
 			var syncTS int64
 			fmt.Sscanf(fields[2], "%d", &syncTS)
+
+			// Size guard (text only for now): 4 KB raw ≈ 5.5 KB base64.
+			// REJECT carries the real msg id so the sender can correlate and stop retrying.
+			if syncType == "text" && len(fields[3]) > maxTextB64 {
+				log.Printf("[%s] REJECT %s size_exceeded", peerOnion, syncID)
+				session.WriteMessage(protocol.NewMessage(protocol.TypeReject,
+					fmt.Sprintf("%s:%s", syncID, "size_exceeded")))
+				continue
+			}
 
 			// Dedup check
 			existing, _ := store.ReadMessages(peerOnion)
@@ -741,7 +834,7 @@ func runScript() {
 	fs := flag.NewFlagSet("script", flag.ExitOnError)
 	fs.StringVar(&dataDir, "datadir", home+"/.terminalphone", "Data directory")
 	socks := fs.Int("socks", tor.DefaultSocksPort, "Tor SOCKS5 port")
-	listenPort := fs.Int("port", tor.DefaultListenPort, "Onion service listen port")
+	listenPort := fs.Int("port", tor.DefaultListenPort, "Local TCP target for the onion service (peers always dial :7777)")
 	noTor := fs.Bool("no-tor", false, "Skip Tor (use existing SOCKS proxy)")
 	torSocks := fs.String("tor-socks", "", "Use existing Tor SOCKS proxy at host:port")
 	fs.Parse(os.Args[2:])
@@ -764,15 +857,15 @@ func runScript() {
 			proxyAddr = fmt.Sprintf("127.0.0.1:%d", *socks)
 		}
 		myOnion = "no-tor-client"
-		dialer = transport.NewDialerFromSOCKS(proxyAddr, myOnion, defaultCipher, false)
+		dialer = transport.NewDialerFromSOCKS(proxyAddr, myOnion, defaultCipher)
 		fmt.Fprintf(os.Stderr, "Using existing Tor SOCKS at %s (no local Tor)\n", proxyAddr)
 	} else {
 		fmt.Fprintln(os.Stderr, "Starting Tor...")
 		svc, err := tor.Start(ctx, &tor.StartConfig{
-		IdentityDir: dataDir + "/identity",
-			DataDir:    dataDir + "/tor",
-			SocksPort:  *socks,
-			ListenPort: *listenPort,
+			IdentityDir: dataDir + "/identity",
+			DataDir:     dataDir + "/tor",
+			SocksPort:   *socks,
+			ListenPort:  *listenPort,
 		})
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Tor error: %v\n", err)
@@ -781,9 +874,9 @@ func runScript() {
 		defer svc.Stop()
 
 		myOnion = svc.OnionID()
-		dialer = transport.NewDialer(svc, myOnion, defaultCipher, false)
+		dialer = transport.NewDialer(svc, myOnion, defaultCipher)
 
-		ln, err := transport.StartListener(svc, *listenPort, myOnion, defaultCipher, false, "")
+		ln, err := transport.StartListener(svc, *listenPort, myOnion, defaultCipher, "")
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Listener error: %v\n", err)
 			os.Exit(1)
@@ -849,6 +942,10 @@ func runScript() {
 			}
 			onion := strings.TrimSuffix(parts[1], ".onion")
 			text := strings.Join(parts[2:], " ")
+			if len(text) > maxTextBytes {
+				fmt.Printf("ERROR message too long (%d > %d bytes)\n", len(text), maxTextBytes)
+				continue
+			}
 			now := time.Now().UnixMilli()
 			msgID := storage.GenerateMsgID(myOnion)
 
@@ -864,13 +961,13 @@ func runScript() {
 			store.AppendMessage(onion, stored)
 
 			secret, secErr := resolveSecret(store, onion)
-		if secErr != nil {
-			fmt.Printf("ERROR no secret for %s: %v\n", onion, secErr)
-			continue
-		}
-		dialCtx, dialCancel := context.WithTimeout(ctx, 15*time.Second)
-		session, err := dialer.Dial(dialCtx, onion+".onion:7777", secret)
-		dialCancel()
+			if secErr != nil {
+				fmt.Printf("ERROR no secret for %s: %v\n", onion, secErr)
+				continue
+			}
+			dialCtx, dialCancel := context.WithTimeout(ctx, 15*time.Second)
+			session, err := dialer.Dial(dialCtx, tor.DialAddr(onion), secret)
+			dialCancel()
 			if err != nil {
 				store.AppendQueue(onion, stored)
 				fmt.Printf("QUEUED %s (peer offline: %v)\n", msgID, err)
@@ -900,70 +997,70 @@ func runScript() {
 			}
 			session.Close()
 
-			case "send-raw":
-				if len(parts) < 3 {
-					fmt.Println("ERROR usage: send-raw <onion> <b64payload>")
-					continue
-				}
-				rawOnion := strings.TrimSuffix(parts[1], ".onion")
-				b64Payload := parts[2]
-				nowRaw := time.Now().UnixMilli()
-				msgIDRaw := storage.GenerateMsgID(myOnion)
+		case "send-raw":
+			if len(parts) < 3 {
+				fmt.Println("ERROR usage: send-raw <onion> <b64payload>")
+				continue
+			}
+			rawOnion := strings.TrimSuffix(parts[1], ".onion")
+			b64Payload := parts[2]
+			nowRaw := time.Now().UnixMilli()
+			msgIDRaw := storage.GenerateMsgID(myOnion)
 
-				store.InitConv(rawOnion, nil)
-				storedRaw := &storage.Message{
-					ID:     msgIDRaw,
-					Dir:    "out",
-					Type:   "text",
-					Body:   "[raw-payload]",
-					TS:     nowRaw,
-					Status: storage.StatusPending,
-				}
-				store.AppendMessage(rawOnion, storedRaw)
+			store.InitConv(rawOnion, nil)
+			storedRaw := &storage.Message{
+				ID:     msgIDRaw,
+				Dir:    "out",
+				Type:   "text",
+				Body:   "[raw-payload]",
+				TS:     nowRaw,
+				Status: storage.StatusPending,
+			}
+			store.AppendMessage(rawOnion, storedRaw)
 
-				secret2, secErr2 := resolveSecret(store, rawOnion)
-				if secErr2 != nil {
-					fmt.Printf("ERROR no secret for %s: %v\n", rawOnion, secErr2)
-					continue
-				}
-				dialCtx2, dialCancel2 := context.WithTimeout(ctx, 15*time.Second)
-				sess2, dialErr := dialer.Dial(dialCtx2, rawOnion+".onion:7777", secret2)
-				dialCancel2()
-				if dialErr != nil {
-					store.AppendQueue(rawOnion, storedRaw)
-					fmt.Printf("QUEUED %s (peer offline): %v\n", msgIDRaw, dialErr)
-					continue
-				}
-				rawMsg := protocol.NewMessage(protocol.TypeMSG, b64Payload)
-				if err := sess2.WriteMessage(rawMsg); err != nil {
-					fmt.Printf("FAIL %s send-raw error: %v\n", msgIDRaw, err)
-					sess2.Close()
-					continue
-				}
-				sess2.SetReadDeadline(time.Now().Add(15 * time.Second))
-				respMsg, respErr := sess2.Recv()
-				if respErr == nil && respMsg != nil {
-					switch respMsg.Type {
-					case protocol.TypeACK:
-						storedRaw.Status = storage.StatusDelivered
-						store.AppendMessage(rawOnion, storedRaw)
-						fmt.Printf("DELIVERED %s\n", msgIDRaw)
-					case protocol.TypeReject:
-						reason := "unknown"
-						if len(respMsg.Fields) >= 2 {
-							reason = respMsg.Fields[1]
-						}
-						storedRaw.Status = storage.StatusFailed
-						storedRaw.Body = "REJECT: " + reason
-						store.AppendMessage(rawOnion, storedRaw)
-						fmt.Printf("REJECTED %s reason=%s\n", msgIDRaw, reason)
-					default:
-						fmt.Printf("SENT %s (unexpected response: %s)\n", msgIDRaw, respMsg.Type)
-					}
-				} else {
-					fmt.Printf("SENT %s (no response: %v)\n", msgIDRaw, respErr)
-				}
+			secret2, secErr2 := resolveSecret(store, rawOnion)
+			if secErr2 != nil {
+				fmt.Printf("ERROR no secret for %s: %v\n", rawOnion, secErr2)
+				continue
+			}
+			dialCtx2, dialCancel2 := context.WithTimeout(ctx, 15*time.Second)
+			sess2, dialErr := dialer.Dial(dialCtx2, tor.DialAddr(rawOnion), secret2)
+			dialCancel2()
+			if dialErr != nil {
+				store.AppendQueue(rawOnion, storedRaw)
+				fmt.Printf("QUEUED %s (peer offline): %v\n", msgIDRaw, dialErr)
+				continue
+			}
+			rawMsg := protocol.NewMessage(protocol.TypeMSG, b64Payload)
+			if err := sess2.WriteMessage(rawMsg); err != nil {
+				fmt.Printf("FAIL %s send-raw error: %v\n", msgIDRaw, err)
 				sess2.Close()
+				continue
+			}
+			sess2.SetReadDeadline(time.Now().Add(15 * time.Second))
+			respMsg, respErr := sess2.Recv()
+			if respErr == nil && respMsg != nil {
+				switch respMsg.Type {
+				case protocol.TypeACK:
+					storedRaw.Status = storage.StatusDelivered
+					store.AppendMessage(rawOnion, storedRaw)
+					fmt.Printf("DELIVERED %s\n", msgIDRaw)
+				case protocol.TypeReject:
+					reason := "unknown"
+					if len(respMsg.Fields) >= 2 {
+						reason = respMsg.Fields[1]
+					}
+					storedRaw.Status = storage.StatusFailed
+					storedRaw.Body = "REJECT: " + reason
+					store.AppendMessage(rawOnion, storedRaw)
+					fmt.Printf("REJECTED %s reason=%s\n", msgIDRaw, reason)
+				default:
+					fmt.Printf("SENT %s (unexpected response: %s)\n", msgIDRaw, respMsg.Type)
+				}
+			} else {
+				fmt.Printf("SENT %s (no response: %v)\n", msgIDRaw, respErr)
+			}
+			sess2.Close()
 
 		case "dump-log":
 			if len(parts) < 2 {

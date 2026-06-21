@@ -29,7 +29,6 @@ type Message struct {
 }
 
 // Parse splits a raw wire line into a Message.
-// The line should already have HMAC verified if needed.
 func Parse(line string) *Message {
 	m := &Message{Raw: line}
 
@@ -45,11 +44,6 @@ func Parse(line string) *Message {
 	m.Fields = strings.Split(m.Payload, ":")
 
 	return m
-}
-
-// Encode encodes a message to wire format (without HMAC).
-func Encode(m *Message) string {
-	return m.Raw
 }
 
 // NewMessage creates a new protocol Message.
@@ -100,18 +94,12 @@ func (h *HandshakeState) PeerIsV2() bool {
 
 // Reader reads and parses protocol messages from a connection.
 type Reader struct {
-	br    *bufio.Reader
-	HMAC  bool
-	Secret string
+	br *bufio.Reader
 }
 
 // NewReader creates a new protocol reader.
-func NewReader(r io.Reader, hmacEnabled bool, secret string) *Reader {
-	return &Reader{
-		br:     bufio.NewReader(r),
-		HMAC:   hmacEnabled,
-		Secret: secret,
-	}
+func NewReader(r io.Reader) *Reader {
+	return &Reader{br: bufio.NewReader(r)}
 }
 
 // Read reads the next protocol message from the connection.
@@ -132,29 +120,17 @@ func (r *Reader) Read() (*Message, error) {
 
 // Writer writes protocol messages to a connection.
 type Writer struct {
-	w      io.Writer
-	HMAC   bool
-	Secret string
+	w io.Writer
 }
 
 // NewWriter creates a new protocol writer.
-func NewWriter(w io.Writer, hmacEnabled bool, secret string) *Writer {
-	return &Writer{
-		w:      w,
-		HMAC:   hmacEnabled,
-		Secret: secret,
-	}
+func NewWriter(w io.Writer) *Writer {
+	return &Writer{w: w}
 }
 
 // Write writes a message to the wire.
-// If HMAC is enabled, wraps the message with HMAC signing.
 func (w *Writer) Write(msg *Message) error {
-	wire := msg.Raw
-
-	// HMAC signing is handled by the caller (crypto.HMACSign)
-	// This method focuses on the wire format
-
-	_, err := fmt.Fprintf(w.w, "%s\n", wire)
+	_, err := fmt.Fprintf(w.w, "%s\n", msg.Raw)
 	return err
 }
 
@@ -163,8 +139,6 @@ type Negotiator struct {
 	MyOnion  string
 	MyCipher string
 	Version  string
-	HMAC     bool
-	Secret   string // for HMAC, not for cipher negotiation
 }
 
 // SendHandshake sends the local handshake (ID + VERSION + CIPHER).

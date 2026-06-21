@@ -15,8 +15,8 @@ import (
 	"strings"
 	"time"
 
-	bineTor "github.com/cretz/bine/tor"
 	"github.com/cretz/bine/control"
+	bineTor "github.com/cretz/bine/tor"
 	"golang.org/x/net/proxy"
 )
 
@@ -42,6 +42,7 @@ type StartConfig struct {
 	ListenPort  int
 	IdentityDir string
 	OnionKey    []byte
+	TorPath     string // optional override for the tor binary path
 }
 
 // findTorBinary locates the system Tor binary.
@@ -117,9 +118,13 @@ func Start(ctx context.Context, conf *StartConfig) (*Service, error) {
 		svc.restoreIdentity(conf.IdentityDir)
 	}
 
-	torPath, err := findTorBinary()
-	if err != nil {
-		return nil, err
+	torPath := conf.TorPath
+	if torPath == "" {
+		var err error
+		torPath, err = findTorBinary()
+		if err != nil {
+			return nil, err
+		}
 	}
 	log.Printf("Using Tor binary: %s", torPath)
 
@@ -133,11 +138,12 @@ func Start(ctx context.Context, conf *StartConfig) (*Service, error) {
 	torrcPath := filepath.Join(conf.DataDir, "torrc")
 	torrc := fmt.Sprintf(`SocksPort %d
 HiddenServiceDir %s
-HiddenServicePort 7777 127.0.0.1:%d
+HiddenServicePort %d 127.0.0.1:%d
 Log notice file %s
 `,
 		conf.SocksPort,
 		hiddenDir,
+		OnionPort,
 		conf.ListenPort,
 		filepath.Join(conf.DataDir, "tor.log"),
 	)

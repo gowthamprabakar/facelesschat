@@ -65,12 +65,6 @@ func TestParseAllMessageTypes(t *testing.T) {
 			if tt.check != nil {
 				tt.check(t, m)
 			}
-
-			// Round-trip: encode should produce the original wire format.
-			encoded := Encode(m)
-			if encoded != tt.wire {
-				t.Errorf("round-trip: Encode(Parse(%q)) = %q, want %q", tt.wire, encoded, tt.wire)
-			}
 		})
 	}
 }
@@ -161,7 +155,7 @@ func TestHandshakeState(t *testing.T) {
 
 func TestNegotiatorSendHandshake(t *testing.T) {
 	var buf strings.Builder
-	w := NewWriter(&buf, false, "")
+	w := NewWriter(&buf)
 
 	n := &Negotiator{
 		MyOnion:  "test-onion",
@@ -187,7 +181,7 @@ func TestNegotiatorSendHandshake(t *testing.T) {
 
 func TestNegotiatorReadHandshakeV2(t *testing.T) {
 	handshake := "ID:peer-onion\nVERSION:2\nCIPHER:aes-256-cbc\n"
-	r := NewReader(strings.NewReader(handshake), false, "")
+	r := NewReader(strings.NewReader(handshake))
 
 	n := &Negotiator{MyOnion: "me", MyCipher: "aes-256-cbc", Version: ProtocolVersion}
 	hs, err := n.ReadHandshake(r, 30)
@@ -211,7 +205,7 @@ func TestNegotiatorReadHandshakeV2(t *testing.T) {
 func TestNegotiatorReadHandshakeV1(t *testing.T) {
 	// v1 client doesn't send VERSION.
 	handshake := "ID:old-onion\nCIPHER:old-cipher\n"
-	r := NewReader(strings.NewReader(handshake), false, "")
+	r := NewReader(strings.NewReader(handshake))
 
 	n := &Negotiator{MyOnion: "me", MyCipher: "aes-256-cbc", Version: ProtocolVersion}
 	hs, err := n.ReadHandshake(r, 30)
