@@ -15,12 +15,14 @@ fun HomeScreen(nav: Navigator) {
     var status by remember { mutableStateOf("") }
     var onion by remember { mutableStateOf("") }
     var contacts by remember { mutableStateOf(listOf<Contact>()) }
+    var groups by remember { mutableStateOf(listOf<Group>()) }
     var cmd by remember { mutableStateOf("") }
     var err by remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) {
         while (true) {
-            status = Repo.status(); onion = Repo.onion(); contacts = Repo.contacts()
+            status = Repo.status(); onion = Repo.onion()
+            contacts = Repo.contacts(); groups = Repo.groups()
             delay(2000)
         }
     }
@@ -46,6 +48,17 @@ fun HomeScreen(nav: Navigator) {
             TermText("[≡]", modifier = Modifier.clickable { nav.go(Screen.Settings) })
         }
         TermText(if (onion.isEmpty()) "connecting…" else "${onion.take(16)}… · ${status.ifEmpty { "…" }}", color = Term.dim)
+        if (groups.isNotEmpty()) {
+            SectionHeader("groups")
+            groups.forEach { g ->
+                TermText(
+                    "#${g.name}",
+                    modifier = Modifier.fillMaxWidth()
+                        .clickable { nav.go(Screen.GroupChat(g.id)) }
+                        .padding(vertical = 6.dp)
+                )
+            }
+        }
         SectionHeader("conversations")
         LazyColumn(Modifier.weight(1f)) {
             items(contacts) { c ->
@@ -62,6 +75,8 @@ fun HomeScreen(nav: Navigator) {
         TermDivider()
         Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             TermButton("+ contact", { nav.go(Screen.AddContact) })
+            Spacer(Modifier.width(8.dp))
+            TermButton("+ group", { nav.go(Screen.CreateGroup) })
             Spacer(Modifier.width(8.dp))
             TermField(cmd, { cmd = it }, "/add /msg /id", Modifier.weight(1f))
             TermButton("run", { runCommand() })
