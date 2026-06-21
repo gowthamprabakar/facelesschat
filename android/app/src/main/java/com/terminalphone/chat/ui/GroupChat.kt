@@ -30,9 +30,13 @@ fun GroupChatScreen(nav: Navigator, groupId: String) {
     TermScaffold {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             TermText("< back", modifier = Modifier.clickableBack(nav))
-            TermText("leave", color = Term.amber, modifier = Modifier.clickable {
-                runCatching { Mobile.leaveGroup(groupId) }; nav.back()
-            })
+            Row {
+                TermText("members", color = Term.dim, modifier = Modifier.clickable { nav.go(Screen.GroupMembers(groupId)) })
+                Spacer(Modifier.width(12.dp))
+                TermText("leave", color = Term.amber, modifier = Modifier.clickable {
+                    runCatching { Mobile.leaveGroup(groupId) }; nav.back()
+                })
+            }
         }
         TermDivider()
         Column(Modifier.weight(1f).verticalScroll(scroll)) {

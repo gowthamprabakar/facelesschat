@@ -17,6 +17,7 @@ sealed class Screen {
     data class ImageViewer(val msgId: String) : Screen()
     data object CreateGroup : Screen()
     data class GroupChat(val groupId: String) : Screen()
+    data class GroupMembers(val groupId: String) : Screen()
 }
 
 class Navigator(start: Screen) {

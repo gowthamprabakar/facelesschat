@@ -27,6 +27,7 @@ class MainActivity : ComponentActivity() {
                 is Screen.ImageViewer -> ImageViewerScreen(nav, s.msgId)
                 is Screen.CreateGroup -> CreateGroupScreen(nav)
                 is Screen.GroupChat -> GroupChatScreen(nav, s.groupId)
+                is Screen.GroupMembers -> GroupMembersScreen(nav, s.groupId)
                 else -> TermScaffold { TermText("loading…", color = Term.dim) }
             }
         }

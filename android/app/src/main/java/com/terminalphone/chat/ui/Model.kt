@@ -20,6 +20,8 @@ data class GMsg(
 
 data class Group(val id: String, val name: String, val lastBody: String, val lastTs: Long)
 
+data class Member(val onion: String, val status: String)
+
 object Repo {
     fun status(): String = runCatching { Mobile.status() }.getOrDefault("")
     fun onion(): String = runCatching { Mobile.myOnion() }.getOrDefault("")
@@ -62,6 +64,18 @@ object Repo {
             for (i in 0 until a.length()) {
                 val o = a.getJSONObject(i)
                 out.add(Group(o.optString("id"), o.optString("name"), o.optString("last_body"), o.optLong("last_ts")))
+            }
+        }
+        return out
+    }
+
+    fun groupMembers(id: String): List<Member> {
+        val out = ArrayList<Member>()
+        runCatching {
+            val a = JSONArray(Mobile.groupMembers(id))
+            for (i in 0 until a.length()) {
+                val o = a.getJSONObject(i)
+                out.add(Member(o.optString("onion"), o.optString("status")))
             }
         }
         return out
