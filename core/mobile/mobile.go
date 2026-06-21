@@ -208,14 +208,30 @@ func Send(onion, text string) error {
 	return nil
 }
 
-// Contacts returns the known peer onions as a JSON array of strings.
+// Contacts returns conversation summaries as a JSON array of ConvSummary.
 func Contacts() string {
 	if store == nil {
 		return "[]"
 	}
-	convs, _ := store.ListConvs()
-	b, _ := json.Marshal(convs)
+	sums, _ := store.ListConversationSummaries()
+	b, _ := json.Marshal(sums)
 	return string(b)
+}
+
+// SetNickname sets a contact's display name.
+func SetNickname(onion, name string) error {
+	if store == nil {
+		return fmt.Errorf("not initialised")
+	}
+	return store.SetDisplayName(onion, name)
+}
+
+// MarkRead marks a conversation's incoming messages as read.
+func MarkRead(onion string) error {
+	if store == nil {
+		return fmt.Errorf("not initialised")
+	}
+	return store.SetLastRead(onion)
 }
 
 // Messages returns the message log for a conversation as a JSON array.
