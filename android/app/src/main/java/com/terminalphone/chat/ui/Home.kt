@@ -48,19 +48,19 @@ fun HomeScreen(nav: Navigator) {
             TermText("[≡]", modifier = Modifier.clickable { nav.go(Screen.Settings) })
         }
         TermText(if (onion.isEmpty()) "connecting…" else "${onion.take(16)}… · ${status.ifEmpty { "…" }}", color = Term.dim)
-        if (groups.isNotEmpty()) {
-            SectionHeader("groups")
-            groups.forEach { g ->
-                TermText(
-                    "#${g.name}",
-                    modifier = Modifier.fillMaxWidth()
-                        .clickable { nav.go(Screen.GroupChat(g.id)) }
-                        .padding(vertical = 6.dp)
-                )
-            }
-        }
-        SectionHeader("conversations")
         LazyColumn(Modifier.weight(1f)) {
+            if (groups.isNotEmpty()) {
+                item { SectionHeader("groups") }
+                items(groups) { g ->
+                    TermText(
+                        "#${g.name}",
+                        modifier = Modifier.fillMaxWidth()
+                            .clickable { nav.go(Screen.GroupChat(g.id)) }
+                            .padding(vertical = 6.dp)
+                    )
+                }
+            }
+            item { SectionHeader("conversations") }
             items(contacts) { c ->
                 Column(Modifier.fillMaxWidth().clickable { nav.go(Screen.Chat(c.onion)) }.padding(vertical = 6.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

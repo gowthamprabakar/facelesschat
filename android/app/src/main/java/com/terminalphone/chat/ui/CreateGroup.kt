@@ -16,7 +16,7 @@ fun CreateGroupScreen(nav: Navigator) {
     var contacts by remember { mutableStateOf(listOf<Contact>()) }
     val selected = remember { mutableStateListOf<String>() }
     var err by remember { mutableStateOf("") }
-    LaunchedEffect(Unit) { contacts = Repo.contacts() }
+    LaunchedEffect(Unit) { while (true) { contacts = Repo.contacts(); kotlinx.coroutines.delay(2000) } }
 
     TermScaffold {
         TermText("< back", modifier = Modifier.clickableBack(nav))
@@ -24,6 +24,9 @@ fun CreateGroupScreen(nav: Navigator) {
         TermField(name, { name = it }, "group name", Modifier.fillMaxWidth())
         SectionHeader("members")
         LazyColumn(Modifier.weight(1f)) {
+            if (contacts.isEmpty()) {
+                item { TermText("no contacts yet — add a contact first", color = Term.dim) }
+            }
             items(contacts) { c ->
                 val on = selected.contains(c.onion)
                 TermText(
