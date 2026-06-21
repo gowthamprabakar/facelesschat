@@ -284,3 +284,27 @@ func Stop() error {
 	setStatus("Stopped")
 	return nil
 }
+
+// ClearConversation deletes a conversation's messages and queue (keeps contact).
+func ClearConversation(onion string) error {
+	if store == nil {
+		return fmt.Errorf("not initialised")
+	}
+	return store.ClearMessages(onion)
+}
+
+// RotateIdentity destroys the current onion identity and starts a new one.
+// The peer must be re-informed of the new address out-of-band.
+func RotateIdentity() error {
+	if dataDir == "" {
+		return fmt.Errorf("not initialised")
+	}
+	_ = Stop()
+	if err := os.RemoveAll(dataDir + "/identity"); err != nil {
+		return fmt.Errorf("remove identity: %w", err)
+	}
+	if err := os.RemoveAll(dataDir + "/tor"); err != nil {
+		return fmt.Errorf("remove tor data: %w", err)
+	}
+	return StartTor()
+}
