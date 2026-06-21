@@ -22,6 +22,9 @@ class MainActivity : ComponentActivity() {
                 is Screen.Identity -> IdentityScreen(nav)
                 is Screen.About -> AboutScreen(nav)
                 is Screen.Settings -> SettingsScreen(nav)
+                is Screen.VoiceRecord -> VoiceRecordScreen(nav)
+                is Screen.ImageAttach -> ImageAttachScreen(nav, s.onion)
+                is Screen.ImageViewer -> ImageViewerScreen(nav, s.msgId)
                 else -> TermScaffold { TermText("loading…", color = Term.dim) }
             }
         }
