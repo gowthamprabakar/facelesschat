@@ -11,6 +11,7 @@ import (
 	"log"
 	"os"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -320,10 +321,21 @@ func RotateIdentity() error {
 
 // ── Group API ────────────────────────────────────────────────────────────────
 
+// withOnionSuffix normalizes an onion to the ".onion" form used in group meta.
+// session.Onion (handshake PeerID) is the bare id; stored members carry the
+// suffix. Compare in normalized form so membership gates don't silently fail.
+func withOnionSuffix(o string) string {
+	if o != "" && !strings.HasSuffix(o, ".onion") {
+		return o + ".onion"
+	}
+	return o
+}
+
 // isActiveMember reports whether onion is an active member of meta.
 func isActiveMember(meta *storage.GroupMeta, onion string) bool {
+	onion = withOnionSuffix(onion)
 	for _, m := range meta.Members {
-		if m.Onion == onion && m.Status == "active" {
+		if withOnionSuffix(m.Onion) == onion && m.Status == "active" {
 			return true
 		}
 	}
@@ -1050,8 +1062,9 @@ func handleGroupFrame(session *transport.Session, st *storage.Store, msg *protoc
 		// No-backfill floor + active gate for the dialer, from the merged list.
 		var joinTS int64
 		peerActive := false
+		dialerN := withOnionSuffix(dialer)
 		for _, m := range meta.Members {
-			if m.Onion == dialer {
+			if withOnionSuffix(m.Onion) == dialerN {
 				joinTS = m.ChangeTS
 				peerActive = m.Status == "active"
 				break
