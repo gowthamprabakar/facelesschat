@@ -2,6 +2,7 @@ package group
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -114,6 +115,42 @@ func TestReactPayloadRoundTrip(t *testing.T) {
 	var got ReactPayload
 	if json.Unmarshal(plain, &got) != nil || got.Emoji != "👍" || !got.On || got.TargetMsgID != "m1" {
 		t.Fatalf("react = %+v", got)
+	}
+}
+
+func TestDigestFrameRoundTrip(t *testing.T) {
+	secret := "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+	in := DigestPayload{
+		GroupID: "g1", Epoch: 3,
+		MsgIDs:  []string{"m1", "m2"},
+		Reactions: []DigestReact{{Target: "m1", Sender: "a.onion", Emoji: "👍", TS: 10}},
+		Members:   []DigestMember{{Onion: "a.onion", Status: "active", AddedBy: "b.onion", ChangeTS: 5}},
+	}
+	pt, _ := json.Marshal(in)
+	frame, err := BuildFrame(in.GroupID, in.Epoch, SubDigest, pt, secret)
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	// frame = "GROUP:g1:3:DIGEST:<b64>"; parse the fields after "GROUP:".
+	fields := strings.SplitN(strings.TrimPrefix(frame, "GROUP:"), ":", 4)
+	pf, err := ParseFrame(fields)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if pf.Subtype != SubDigest || pf.GroupID != "g1" || pf.Epoch != 3 {
+		t.Fatalf("bad parsed frame: %+v", pf)
+	}
+	plain, err := DecryptPayload(pf.B64, secret)
+	if err != nil {
+		t.Fatalf("decrypt: %v", err)
+	}
+	var out DigestPayload
+	if err := json.Unmarshal(plain, &out); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(out.MsgIDs) != 2 || out.MsgIDs[1] != "m2" || len(out.Reactions) != 1 ||
+		out.Reactions[0].Emoji != "👍" || len(out.Members) != 1 || out.Members[0].Status != "active" {
+		t.Fatalf("round-trip mismatch: %+v", out)
 	}
 }
 

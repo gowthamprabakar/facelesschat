@@ -28,6 +28,11 @@ const (
 // It overrides the backoff schedule to 1s–6s intervals so tests
 // can exercise the full retry-to-failure path in ~60 seconds.
 // This MUST NOT be set in production.
+// BuildDigestFrame, if set, returns a DIGEST frame for (groupID, targetOnion).
+// Set by package mobile at Init. Sent best-effort after each group-frame
+// delivery to piggyback catch-up sync (G4).
+var BuildDigestFrame func(groupID, targetOnion string) (string, error)
+
 var fastBackoff bool
 
 func init() {
@@ -273,6 +278,11 @@ func (w *Worker) tick(ctx context.Context) {
 				continue
 			}
 			sendErr := session.WriteMessage(protocol.NewMessage(protocol.TypeGroup, frameBody(e.Frame)))
+			if sendErr == nil && BuildDigestFrame != nil {
+				if df, derr := BuildDigestFrame(gid, e.Target); derr == nil {
+					session.WriteMessage(protocol.NewMessage(protocol.TypeGroup, frameBody(df))) // best-effort
+				}
+			}
 			session.Close()
 			if sendErr != nil {
 				w.rescheduleGroupSend(gid, e)

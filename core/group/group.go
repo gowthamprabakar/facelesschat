@@ -20,6 +20,7 @@ const (
 	SubRemove = "REMOVE"
 	SubKey    = "KEY"
 	SubReact  = "REACT"
+	SubDigest = "DIGEST"
 )
 
 // NewKeyHex returns a fresh 32-byte group key as lowercase hex.
@@ -128,4 +129,31 @@ type KeyPayload struct {
 	GroupKey string   `json:"group_key"`
 	Members  []string `json:"members"`
 	TS       int64    `json:"ts"`
+}
+
+// DigestReact is one reaction key advertised in a DigestPayload.
+type DigestReact struct {
+	Target string `json:"target"`
+	Sender string `json:"sender"`
+	Emoji  string `json:"emoji"`
+	On     bool   `json:"on"`
+	TS     int64  `json:"ts"`
+}
+
+// DigestMember is one member-list entry advertised in a DigestPayload.
+type DigestMember struct {
+	Onion    string `json:"onion"`
+	Status   string `json:"status"`
+	AddedBy  string `json:"added_by"`
+	ChangeTS int64  `json:"change_ts"`
+}
+
+// DigestPayload is the plaintext of a SubDigest frame (1:1-secret encrypted).
+// It advertises what the sender has so the receiver can enqueue what is missing.
+type DigestPayload struct {
+	GroupID   string         `json:"group_id"`
+	Epoch     int            `json:"epoch"`
+	MsgIDs    []string       `json:"msg_ids"`
+	Reactions []DigestReact  `json:"reactions"`
+	Members   []DigestMember `json:"members"`
 }
