@@ -87,3 +87,16 @@ func TestDigestPushPlan_ReactionNoBackfill(t *testing.T) {
 		t.Fatalf("reaction predating peer join must not be pushed")
 	}
 }
+
+func TestDigestPushPlan_NewerOffEventPushed(t *testing.T) {
+	// I (receiver) hold a newer un-react (off@70); peer has only on@50.
+	myReacts := []group.DigestReact{{Target: "m1", Sender: "a.onion", Emoji: "👍", On: false, TS: 70}}
+	peer := group.DigestPayload{
+		Reactions: []group.DigestReact{{Target: "m1", Sender: "a.onion", Emoji: "👍", On: true, TS: 50}},
+		Epoch:     1,
+	}
+	got := digestPushPlan(nil, myReacts, peer, 0, 1, true).Reactions
+	if len(got) != 1 || got[0].On != false || got[0].TS != 70 {
+		t.Fatalf("newer off-event must be pushed with On=false@70; got %+v", got)
+	}
+}

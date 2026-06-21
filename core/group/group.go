@@ -136,6 +136,7 @@ type DigestReact struct {
 	Target string `json:"target"`
 	Sender string `json:"sender"`
 	Emoji  string `json:"emoji"`
+	On     bool   `json:"on"`
 	TS     int64  `json:"ts"`
 }
 

@@ -94,7 +94,7 @@ func buildDigestFrame(groupID, targetOnion string) (string, error) {
 	dr := make([]group.DigestReact, 0, len(reacts))
 	for _, r := range reacts {
 		if inWindow[r.Target] {
-			dr = append(dr, group.DigestReact{Target: r.Target, Sender: r.Sender, Emoji: r.Emoji, TS: r.TS})
+			dr = append(dr, group.DigestReact{Target: r.Target, Sender: r.Sender, Emoji: r.Emoji, On: r.On, TS: r.TS})
 		}
 	}
 

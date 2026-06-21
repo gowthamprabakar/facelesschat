@@ -1053,7 +1053,11 @@ func handleGroupFrame(session *transport.Session, st *storage.Store, msg *protoc
 			return // only an existing active member may sync/merge membership
 		}
 		// LWW-merge the dialer's member list into ours.
+		me := svc.OnionAddress()
 		for _, dm := range dp.Members {
+			if withOnionSuffix(dm.Onion) == withOnionSuffix(me) {
+				continue // never let a peer's digest evict us; only an explicit REMOVE drops the group
+			}
 			meta.ApplyMember(dm.Onion, dm.Status, dm.AddedBy, dm.ChangeTS)
 		}
 		if err := st.WriteGroupMeta(dp.GroupID, meta); err != nil {
@@ -1084,7 +1088,7 @@ func handleGroupFrame(session *transport.Session, st *storage.Store, msg *protoc
 		reacts, _ := st.ReadReactions(dp.GroupID)
 		myReacts := make([]group.DigestReact, 0, len(reacts))
 		for _, r := range reacts {
-			myReacts = append(myReacts, group.DigestReact{Target: r.Target, Sender: r.Sender, Emoji: r.Emoji, TS: r.TS})
+			myReacts = append(myReacts, group.DigestReact{Target: r.Target, Sender: r.Sender, Emoji: r.Emoji, On: r.On, TS: r.TS})
 		}
 		plan := digestPushPlan(myMsgs, myReacts, dp, joinTS, meta.Epoch, peerActive)
 
@@ -1122,7 +1126,7 @@ func handleGroupFrame(session *transport.Session, st *storage.Store, msg *protoc
 		}
 		// 3) Missing reactions, re-encrypted at the current epoch.
 		for _, r := range plan.Reactions {
-			rp := group.ReactPayload{Sender: r.Sender, TargetMsgID: r.Target, Emoji: r.Emoji, On: true, TS: r.TS}
+			rp := group.ReactPayload{Sender: r.Sender, TargetMsgID: r.Target, Emoji: r.Emoji, On: r.On, TS: r.TS}
 			if pt, e := json.Marshal(rp); e == nil {
 				if frame, e2 := group.BuildFrame(dp.GroupID, meta.Epoch, group.SubReact, pt, keyHex); e2 == nil {
 					queueGroupFrame(dp.GroupID, fmt.Sprintf("g4react-%s-%s-%d-%s", r.Target, r.Emoji, r.TS, dialer), dialer, frame)
