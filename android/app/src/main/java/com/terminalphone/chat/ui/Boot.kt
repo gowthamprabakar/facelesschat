@@ -16,7 +16,7 @@ fun BootScreen(nav: Navigator) {
         while (true) {
             val s = Repo.status()
             val o = Repo.onion()
-            if (s.contains("100") && lines.none { it.contains("bootstrapped") }) {
+            if (s.contains("100%") && lines.none { it.contains("bootstrapped") }) {
                 lines = lines.dropLast(1) + "[ok] bootstrapped 100%"
             }
             if (o.isNotEmpty()) {

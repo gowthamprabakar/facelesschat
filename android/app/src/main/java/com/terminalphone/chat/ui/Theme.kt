@@ -73,14 +73,16 @@ fun TermField(
     modifier: Modifier = Modifier,
     singleLine: Boolean = true,
 ) {
-    Box(modifier.border(1.dp, Term.dim).padding(horizontal = 8.dp, vertical = 8.dp)) {
-        if (value.isEmpty()) TermText(placeholder, color = Term.dim)
-        BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
-            singleLine = singleLine,
-            textStyle = Term.mono,
-            cursorBrush = SolidColor(Term.green),
-        )
-    }
+    BasicTextField(
+        value = value,
+        onValueChange = onValueChange,
+        singleLine = singleLine,
+        textStyle = Term.mono,
+        cursorBrush = SolidColor(Term.green),
+        modifier = modifier.border(1.dp, Term.dim).padding(horizontal = 8.dp, vertical = 8.dp),
+        decorationBox = { inner ->
+            if (value.isEmpty()) TermText(placeholder, color = Term.dim)
+            inner()
+        },
+    )
 }
