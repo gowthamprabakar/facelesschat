@@ -355,6 +355,7 @@ func CreateGroup(name, memberOnionsJSON string) string {
 		return ""
 	}
 	if err := store.SetGroupKey(gid, 0, keyHex); err != nil {
+		os.RemoveAll(store.GroupDir(gid))
 		return ""
 	}
 	// INVITE each member over their 1:1 channel.
@@ -419,7 +420,9 @@ func SendGroup(groupID, text string) error {
 
 // queueGroupFrame appends one (msgID->target) pending delivery entry.
 func queueGroupFrame(groupID, msgID, target, frame string) {
-	store.AppendGroupSend(groupID, &storage.GroupSendEntry{MsgID: msgID, Target: target, Frame: frame})
+	if err := store.AppendGroupSend(groupID, &storage.GroupSendEntry{MsgID: msgID, Target: target, Frame: frame}); err != nil {
+		log.Printf("group %s: queue send to %s failed: %v", groupID, target, err)
+	}
 }
 
 // kickGroupDelivery attempts immediate delivery of pending group sends.
@@ -504,17 +507,34 @@ func LeaveGroup(groupID string) error {
 	if err != nil {
 		return err
 	}
-	keyHex, err := store.GroupKey(groupID, meta.Epoch)
-	if err == nil {
+	keyHex, kerr := store.GroupKey(groupID, meta.Epoch)
+	if kerr == nil {
 		me := svc.OnionAddress()
 		pt, _ := json.Marshal(group.LeavePayload{Sender: me, TS: time.Now().UnixMilli()})
-		if frame, err := group.BuildFrame(groupID, meta.Epoch, group.SubLeave, pt, keyHex); err == nil {
+		if frame, ferr := group.BuildFrame(groupID, meta.Epoch, group.SubLeave, pt, keyHex); ferr == nil {
+			body := frame[len("GROUP:"):]
+			var wg sync.WaitGroup
 			for _, m := range meta.Members {
-				if m.Status == "active" && m.Onion != me {
-					queueGroupFrame(groupID, "leave-"+me, m.Onion, frame)
+				if m.Status != "active" || m.Onion == me {
+					continue
 				}
+				wg.Add(1)
+				go func(onion string) {
+					defer wg.Done()
+					ctx, cancel := context.WithTimeout(svcCtx, 8*time.Second)
+					defer cancel()
+					if session, derr := dialer.Dial(ctx, tor.DialAddr(onion), firstSecret(onion)); derr == nil {
+						session.WriteMessage(protocol.NewMessage(protocol.TypeGroup, body))
+						session.Close()
+					}
+				}(m.Onion)
 			}
-			go kickGroupDelivery()
+			done := make(chan struct{})
+			go func() { wg.Wait(); close(done) }()
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+			}
 		}
 	}
 	return os.RemoveAll(store.GroupDir(groupID))
@@ -554,7 +574,9 @@ func handleGroupFrame(session *transport.Session, st *storage.Store, msg *protoc
 			ID: inv.GroupID, Name: inv.Name, CreatedAt: now,
 			Epoch: inv.Epoch, KeysByEpoch: map[string]string{}, Members: mem,
 		}
-		st.CreateGroupMeta(groupMeta)
+		if err := st.CreateGroupMeta(groupMeta); err != nil {
+			return
+		}
 		st.SetGroupKey(inv.GroupID, inv.Epoch, inv.GroupKey)
 
 	case group.SubMSG:
