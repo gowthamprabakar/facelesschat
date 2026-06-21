@@ -318,6 +318,110 @@ func RotateIdentity() error {
 
 // ── Group API ────────────────────────────────────────────────────────────────
 
+// isActiveMember reports whether onion is an active member of meta.
+func isActiveMember(meta *storage.GroupMeta, onion string) bool {
+	for _, m := range meta.Members {
+		if m.Onion == onion && m.Status == "active" {
+			return true
+		}
+	}
+	return false
+}
+
+// knownMember reports whether onion appears in meta.Members (any status).
+func knownMember(meta *storage.GroupMeta, onion string) bool {
+	for _, m := range meta.Members {
+		if m.Onion == onion {
+			return true
+		}
+	}
+	return false
+}
+
+// activeOnions returns the onions of all active members.
+func activeOnions(meta *storage.GroupMeta) []string {
+	out := []string{}
+	for _, m := range meta.Members {
+		if m.Status == "active" {
+			out = append(out, m.Onion)
+		}
+	}
+	return out
+}
+
+// AddToGroup adds an existing contact to a group: INVITE them (current key +
+// member list, 1:1-encrypted) and broadcast ADD to other members.
+func AddToGroup(groupID, onion string) error {
+	if store == nil || svc == nil {
+		return fmt.Errorf("not started")
+	}
+	meta, err := store.ReadGroupMeta(groupID)
+	if err != nil {
+		return fmt.Errorf("unknown group")
+	}
+	me := svc.OnionAddress()
+	if !isActiveMember(meta, me) {
+		return fmt.Errorf("you are not a member of this group")
+	}
+	secret, err := store.SecretFor(onion)
+	if err != nil {
+		return fmt.Errorf("add the person as a contact first")
+	}
+	keyHex, err := store.GroupKey(groupID, meta.Epoch)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UnixMilli()
+
+	meta.ApplyMember(onion, "active", me, now)
+	if err := store.WriteGroupMeta(groupID, meta); err != nil {
+		return err
+	}
+
+	// INVITE the new member (1:1-encrypted) with the current key + active set.
+	inv := group.InvitePayload{GroupID: groupID, Name: meta.Name, Epoch: meta.Epoch,
+		GroupKey: keyHex, Members: activeOnions(meta), TS: now}
+	if ipt, e := json.Marshal(inv); e == nil {
+		if frame, e2 := group.BuildFrame(groupID, meta.Epoch, group.SubInvite, ipt, secret); e2 == nil {
+			queueGroupFrame(groupID, "invite-"+onion, onion, frame)
+		}
+	}
+	// Broadcast ADD (group-key encrypted) to the other active members.
+	ap := group.AddPayload{By: me, Member: onion, TS: now}
+	if apt, e := json.Marshal(ap); e == nil {
+		if addFrame, e2 := group.BuildFrame(groupID, meta.Epoch, group.SubAdd, apt, keyHex); e2 == nil {
+			for _, m := range meta.Members {
+				if m.Status == "active" && m.Onion != me && m.Onion != onion {
+					queueGroupFrame(groupID, "add-"+onion+"-"+m.Onion, m.Onion, addFrame)
+				}
+			}
+		}
+	}
+	go kickGroupDelivery()
+	return nil
+}
+
+// GroupMembers returns the group's members as JSON [{onion,status}].
+func GroupMembers(groupID string) string {
+	if store == nil {
+		return "[]"
+	}
+	meta, err := store.ReadGroupMeta(groupID)
+	if err != nil {
+		return "[]"
+	}
+	type mem struct {
+		Onion  string `json:"onion"`
+		Status string `json:"status"`
+	}
+	out := []mem{}
+	for _, m := range meta.Members {
+		out = append(out, mem{Onion: m.Onion, Status: m.Status})
+	}
+	b, _ := json.Marshal(out)
+	return string(b)
+}
+
 func newGroupID() string {
 	b := make([]byte, 16)
 	rand.Read(b)
@@ -630,5 +734,26 @@ func handleGroupFrame(session *transport.Session, st *storage.Store, msg *protoc
 			}
 		}
 		st.WriteGroupMeta(pf.GroupID, groupMeta)
+
+	case group.SubAdd:
+		// ADD is encrypted with the epoch group key.
+		keyHex, err := st.GroupKey(pf.GroupID, pf.Epoch)
+		if err != nil {
+			return
+		}
+		plain, err := group.DecryptPayload(pf.B64, keyHex)
+		if err != nil {
+			return
+		}
+		var ap group.AddPayload
+		if json.Unmarshal(plain, &ap) != nil {
+			return
+		}
+		meta, err := st.ReadGroupMeta(pf.GroupID)
+		if err != nil {
+			return
+		}
+		meta.ApplyMember(ap.Member, "active", ap.By, ap.TS)
+		st.WriteGroupMeta(pf.GroupID, meta)
 	}
 }
