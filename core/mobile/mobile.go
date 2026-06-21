@@ -1021,9 +1021,15 @@ func handleGroupFrame(session *transport.Session, st *storage.Store, msg *protoc
 		if json.Unmarshal(plain, &dp) != nil {
 			return
 		}
+		if dp.GroupID != pf.GroupID {
+			return // digest must be for the frame's group
+		}
 		meta, err := st.ReadGroupMeta(dp.GroupID)
 		if err != nil {
 			return
+		}
+		if !isActiveMember(meta, session.Onion) {
+			return // only an existing active member may sync/merge membership
 		}
 		// LWW-merge the dialer's member list into ours.
 		for _, dm := range dp.Members {
