@@ -4,22 +4,44 @@ package mobile
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"os"
 	"sync"
+	"time"
 
+	"github.com/terminalphone-chat/core/queue"
 	"github.com/terminalphone-chat/core/storage"
 	"github.com/terminalphone-chat/core/tor"
+	"github.com/terminalphone-chat/core/transport"
 )
 
+const defaultCipher = "aes-256-cbc"
+
+// maxTextBytes is the raw text size limit (spec: 4 KB).
+const maxTextBytes = 4096
+
 var (
-	mu      sync.Mutex
-	svc     *tor.Service
-	store   *storage.Store
-	status  string
-	dataDir string // set by Init, used by StartTor
+	mu        sync.Mutex
+	svc       *tor.Service
+	store     *storage.Store
+	dialer    *transport.Dialer
+	ln        *transport.Listener
+	svcCtx    context.Context
+	svcCancel context.CancelFunc
+	status    string
+	dataDir   string // set by Init, used by StartTor
+	torPath   string // path to the bundled tor binary (set by SetTorPath)
 )
+
+// SetTorPath tells the core where the bundled tor binary lives
+// (nativeLibraryDir/libtor.so on Android). Call before StartTor.
+func SetTorPath(path string) {
+	mu.Lock()
+	torPath = path
+	mu.Unlock()
+}
 
 func setStatus(s string) {
 	mu.Lock()
@@ -37,7 +59,10 @@ func Init(appDataDir string) error {
 	dataDir = appDataDir
 	redirectLogsToLogcat() // route Go logs to Android logcat
 
-	setStatus("Initialising...")
+	// We already hold mu here; setStatus() would re-lock and deadlock (mutex is
+	// not reentrant), so set status inline.
+	status = "Initialising..."
+	log.Printf("status: Initialising...")
 
 	if err := os.MkdirAll(dataDir, 0700); err != nil {
 		return fmt.Errorf("create data dir: %w", err)
@@ -78,16 +103,129 @@ func StartTor() error {
 	svc, err = tor.Start(ctx, &tor.StartConfig{
 		DataDir:     torData,
 		IdentityDir: dataDir + "/identity",
+		TorPath:     torPath,
 	})
 	if err != nil {
 		setStatus(fmt.Sprintf("Tor error: %v", err))
 		return fmt.Errorf("tor start: %w", err)
 	}
 
+	// Start the messaging services: incoming listener + outgoing retry worker.
+	myOnion := svc.OnionID()
+	svcCtx, svcCancel = context.WithCancel(context.Background())
+
+	ln, err = transport.StartListener(svc, tor.DefaultListenPort, myOnion, defaultCipher, "")
+	if err != nil {
+		setStatus(fmt.Sprintf("Listener error: %v", err))
+		return fmt.Errorf("listener: %w", err)
+	}
+	dialer = transport.NewDialer(svc, myOnion, defaultCipher)
+	go queue.NewWorker(store, dialer).Run(svcCtx)
+	go acceptLoop()
+
 	setStatus("Ready")
 	log.Printf("Onion: %s", svc.OnionAddress())
 
 	return nil
+}
+
+// acceptLoop handles incoming sessions until the service context is cancelled.
+func acceptLoop() {
+	for {
+		session, err := ln.Accept(svcCtx)
+		if err != nil {
+			if svcCtx.Err() != nil {
+				return
+			}
+			continue
+		}
+		go func(s *transport.Session) {
+			peer := s.Onion
+			if peer == "" {
+				peer = "unknown"
+			}
+			store.InitConv(peer, nil)
+			secret, secErr := store.SecretFor(peer)
+			if secErr != nil {
+				log.Printf("no secret for %s, dropping session", peer)
+				s.Close()
+				return
+			}
+			transport.HandleMessages(s, store, secret, 30*time.Minute, nil)
+			s.Close()
+		}(session)
+	}
+}
+
+// AddContact stores a peer onion and its shared secret.
+func AddContact(onion, secret string) error {
+	mu.Lock()
+	defer mu.Unlock()
+	if store == nil {
+		return fmt.Errorf("Init must be called first")
+	}
+	if err := store.InitConv(onion, &storage.ConversationMeta{CreatedAt: time.Now().UnixMilli()}); err != nil {
+		return fmt.Errorf("add contact: %w", err)
+	}
+	return store.SetSecret(onion, secret)
+}
+
+// Send queues a text message and attempts immediate delivery; the retry worker
+// covers the peer-offline case. Returns an error only on local/validation failure.
+func Send(onion, text string) error {
+	if store == nil || svc == nil {
+		return fmt.Errorf("not started")
+	}
+	if len(text) > maxTextBytes {
+		return fmt.Errorf("message too long (%d > %d bytes)", len(text), maxTextBytes)
+	}
+	secret, err := store.SecretFor(onion)
+	if err != nil {
+		return fmt.Errorf("no shared secret for %s — add the contact first", onion)
+	}
+
+	msg := &storage.Message{
+		ID:     storage.GenerateMsgID(svc.OnionID()),
+		Dir:    "out",
+		Type:   "text",
+		Body:   text,
+		TS:     time.Now().UnixMilli(),
+		Status: storage.StatusPending,
+	}
+	store.InitConv(onion, nil)
+	store.AppendMessage(onion, msg)
+	store.AppendQueue(onion, msg)
+
+	// Best-effort immediate delivery via SYNC (deduped); worker retries on failure.
+	go func() {
+		session, err := dialer.Dial(svcCtx, tor.DialAddr(onion), secret)
+		if err != nil {
+			return
+		}
+		defer session.Close()
+		queue.SyncQueue(session, store, onion)
+	}()
+	return nil
+}
+
+// Contacts returns the known peer onions as a JSON array of strings.
+func Contacts() string {
+	if store == nil {
+		return "[]"
+	}
+	convs, _ := store.ListConvs()
+	b, _ := json.Marshal(convs)
+	return string(b)
+}
+
+// Messages returns the message log for a conversation as a JSON array.
+func Messages(onion string) string {
+	if store == nil {
+		return "[]"
+	}
+	msgs, _ := store.ReadMessages(onion)
+	b, _ := json.Marshal(msgs)
+	return string(b)
 }
 
 // MyOnion returns this device's .onion address. Empty until StartTor completes.
@@ -115,6 +253,13 @@ func Stop() error {
 		return nil
 	}
 	setStatus("Stopping...")
+	if svcCancel != nil {
+		svcCancel()
+	}
+	if ln != nil {
+		ln.Close()
+		ln = nil
+	}
 	err := svc.Stop()
 	svc = nil
 	if err != nil {

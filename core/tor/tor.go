@@ -42,6 +42,7 @@ type StartConfig struct {
 	ListenPort  int
 	IdentityDir string
 	OnionKey    []byte
+	TorPath     string // optional override for the tor binary path
 }
 
 // findTorBinary locates the system Tor binary.
@@ -117,9 +118,13 @@ func Start(ctx context.Context, conf *StartConfig) (*Service, error) {
 		svc.restoreIdentity(conf.IdentityDir)
 	}
 
-	torPath, err := findTorBinary()
-	if err != nil {
-		return nil, err
+	torPath := conf.TorPath
+	if torPath == "" {
+		var err error
+		torPath, err = findTorBinary()
+		if err != nil {
+			return nil, err
+		}
 	}
 	log.Printf("Using Tor binary: %s", torPath)
 

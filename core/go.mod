@@ -5,7 +5,6 @@ go 1.26.3
 require golang.org/x/net v0.54.0
 
 require (
-	github.com/alexballas/go-libtor v1.0.7
 	github.com/charmbracelet/bubbletea v1.3.10
 	github.com/charmbracelet/lipgloss v1.1.0
 	github.com/cretz/bine v0.2.0
