@@ -1,6 +1,10 @@
 package mobile
 
-import "github.com/terminalphone-chat/core/group"
+import (
+	"encoding/json"
+
+	"github.com/terminalphone-chat/core/group"
+)
 
 // msgRef is a message id with its timestamp (for the no-backfill filter).
 type msgRef struct {
@@ -54,4 +58,52 @@ func digestPushPlan(myMsgs []msgRef, myReacts []group.DigestReact, peer group.Di
 		}
 	}
 	return plan
+}
+
+// ponytail: digestWindow=50 is the per-group reconciliation ceiling; raise it or
+// loop over shared groups if completeness needs to grow.
+const digestWindow = 50
+
+// buildDigestFrame builds a DIGEST frame for targetOnion advertising the newest
+// digestWindow messages of groupID, their reactions, and the member list. The
+// frame is encrypted with the 1:1 secret shared with targetOnion.
+func buildDigestFrame(groupID, targetOnion string) (string, error) {
+	meta, err := store.ReadGroupMeta(groupID)
+	if err != nil {
+		return "", err
+	}
+	secret, err := store.SecretFor(targetOnion)
+	if err != nil {
+		return "", err
+	}
+
+	msgs, _ := store.ReadGroupMessages(groupID)
+	start := 0
+	if len(msgs) > digestWindow {
+		start = len(msgs) - digestWindow
+	}
+	window := msgs[start:]
+	ids := make([]string, 0, len(window))
+	inWindow := make(map[string]bool, len(window))
+	for _, m := range window {
+		ids = append(ids, m.ID)
+		inWindow[m.ID] = true
+	}
+
+	reacts, _ := store.ReadReactions(groupID)
+	dr := make([]group.DigestReact, 0, len(reacts))
+	for _, r := range reacts {
+		if inWindow[r.Target] {
+			dr = append(dr, group.DigestReact{Target: r.Target, Sender: r.Sender, Emoji: r.Emoji, TS: r.TS})
+		}
+	}
+
+	dm := make([]group.DigestMember, 0, len(meta.Members))
+	for _, m := range meta.Members {
+		dm = append(dm, group.DigestMember{Onion: m.Onion, Status: m.Status, AddedBy: m.AddedBy, ChangeTS: m.ChangeTS})
+	}
+
+	payload := group.DigestPayload{GroupID: groupID, Epoch: meta.Epoch, MsgIDs: ids, Reactions: dr, Members: dm}
+	pt, _ := json.Marshal(payload)
+	return group.BuildFrame(groupID, meta.Epoch, group.SubDigest, pt, secret)
 }
