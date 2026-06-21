@@ -2,6 +2,34 @@ package storage
 
 import "testing"
 
+func TestApplyMemberLWW(t *testing.T) {
+	m := &GroupMeta{Members: []GroupMember{{Onion: "a.onion", Status: "active", ChangeTS: 10}}}
+
+	// add a new member
+	m.ApplyMember("b.onion", "active", "a.onion", 11)
+	if len(m.Members) != 2 {
+		t.Fatalf("len = %d", len(m.Members))
+	}
+
+	// newer change wins (remove a)
+	m.ApplyMember("a.onion", "removed", "b.onion", 20)
+	if m.Members[0].Status != "removed" || m.Members[0].ChangeTS != 20 {
+		t.Fatalf("a = %+v", m.Members[0])
+	}
+
+	// older change is ignored (stale re-add of a at ts=15 < 20)
+	m.ApplyMember("a.onion", "active", "x.onion", 15)
+	if m.Members[0].Status != "removed" {
+		t.Fatalf("stale change applied: %+v", m.Members[0])
+	}
+
+	// equal-or-newer re-add flips back
+	m.ApplyMember("a.onion", "active", "x.onion", 21)
+	if m.Members[0].Status != "active" || m.Members[0].ChangeTS != 21 {
+		t.Fatalf("re-add = %+v", m.Members[0])
+	}
+}
+
 func TestGroupStorage(t *testing.T) {
 	s, err := NewStore(t.TempDir())
 	if err != nil {

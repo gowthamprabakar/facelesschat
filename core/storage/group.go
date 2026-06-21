@@ -50,6 +50,24 @@ type GroupSendEntry struct {
 	NextTry  int64  `json:"next_attempt_ts,omitempty"`
 }
 
+// ApplyMember upserts a member using last-writer-wins by ts. An existing member
+// is updated only when ts >= its current ChangeTS; addedBy is set only when given.
+func (m *GroupMeta) ApplyMember(onion, status, addedBy string, ts int64) {
+	for i := range m.Members {
+		if m.Members[i].Onion == onion {
+			if ts >= m.Members[i].ChangeTS {
+				m.Members[i].Status = status
+				m.Members[i].ChangeTS = ts
+				if addedBy != "" {
+					m.Members[i].AddedBy = addedBy
+				}
+			}
+			return
+		}
+	}
+	m.Members = append(m.Members, GroupMember{Onion: onion, AddedBy: addedBy, Status: status, ChangeTS: ts})
+}
+
 // groupRoot returns the parent directory for all group subdirectories.
 // s.root is $dataDir/conv/, so group goes to $dataDir/group/.
 func (s *Store) groupRoot() string { return filepath.Join(s.root, "..", "group") }
