@@ -252,23 +252,23 @@ func (w *Worker) tick(ctx context.Context) {
 	if gerr != nil {
 		return
 	}
-	now2 := time.Now().UnixMilli()
+	groupNow := time.Now().UnixMilli()
 	for _, gid := range groups {
 		sends, err := w.store.ReadGroupSends(gid)
 		if err != nil || len(sends) == 0 {
 			continue
 		}
+		meta, err := w.store.ReadGroupMeta(gid)
+		if err != nil {
+			continue
+		}
 		for _, e := range sends {
-			if e.NextTry > now2 {
-				continue
-			}
-			meta, err := w.store.ReadGroupMeta(gid)
-			if err != nil {
+			if e.NextTry > groupNow {
 				continue
 			}
 			secret := secretForMember(w.store, meta, e.Target)
-			session, err := w.dialer.Dial(ctx, tor.DialAddr(e.Target), secret)
-			if err != nil {
+			session, derr := w.dialer.Dial(ctx, tor.DialAddr(e.Target), secret)
+			if derr != nil {
 				w.rescheduleGroupSend(gid, e)
 				continue
 			}
