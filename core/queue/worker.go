@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/terminalphone-chat/core/crypto"
@@ -245,6 +246,70 @@ func (w *Worker) tick(ctx context.Context) {
 			log.Printf("Retry: delivered %d messages to %s", result.Delivered, onion)
 		}
 	}
+
+	// Drain group send queues (fan-out deliveries).
+	groups, gerr := w.store.ListGroups()
+	if gerr != nil {
+		return
+	}
+	groupNow := time.Now().UnixMilli()
+	for _, gid := range groups {
+		sends, err := w.store.ReadGroupSends(gid)
+		if err != nil || len(sends) == 0 {
+			continue
+		}
+		meta, err := w.store.ReadGroupMeta(gid)
+		if err != nil {
+			continue
+		}
+		for _, e := range sends {
+			if e.NextTry > groupNow {
+				continue
+			}
+			secret := secretForMember(w.store, meta, e.Target)
+			session, derr := w.dialer.Dial(ctx, tor.DialAddr(e.Target), secret)
+			if derr != nil {
+				w.rescheduleGroupSend(gid, e)
+				continue
+			}
+			sendErr := session.WriteMessage(protocol.NewMessage(protocol.TypeGroup, frameBody(e.Frame)))
+			session.Close()
+			if sendErr != nil {
+				w.rescheduleGroupSend(gid, e)
+				continue
+			}
+			w.store.RemoveGroupSend(gid, e.MsgID, e.Target)
+		}
+	}
+}
+
+// frameBody strips the leading "GROUP:" prefix so that
+// protocol.NewMessage(TypeGroup, frameBody(frame)) re-emits the exact wire
+// frame "GROUP:<rest>".
+func frameBody(frame string) string {
+	return strings.TrimPrefix(frame, "GROUP:")
+}
+
+// secretForMember returns the 1:1 session secret to reach a member.
+// Group content is already encrypted inside the frame; this is the
+// transport-level secret. Falls back to "" if no secret exists.
+func secretForMember(store *storage.Store, _ *storage.GroupMeta, onion string) string {
+	if sec, err := store.SecretFor(onion); err == nil {
+		return sec
+	}
+	return ""
+}
+
+func (w *Worker) rescheduleGroupSend(gid string, e *storage.GroupSendEntry) {
+	e.Attempts++
+	if e.Attempts >= MaxRetryAttempts {
+		w.store.RemoveGroupSend(gid, e.MsgID, e.Target)
+		log.Printf("group %s: permanently failed delivery of %s to %s", gid, e.MsgID, e.Target)
+		return
+	}
+	e.NextTry = time.Now().Add(Backoff(e.Attempts)).UnixMilli()
+	w.store.RemoveGroupSend(gid, e.MsgID, e.Target)
+	w.store.AppendGroupSend(gid, e)
 }
 
 func (w *Worker) scheduleRetry(onion string, msg *storage.Message) {

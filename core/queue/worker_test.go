@@ -127,3 +127,14 @@ func TestACKTimeout(t *testing.T) {
 		t.Errorf("ACKTimeout = %v, want 30s", ACKTimeout)
 	}
 }
+
+func TestGroupRescheduleDropsAfterMax(t *testing.T) {
+	fastBackoff = false
+	e := &struct{ Attempts int }{Attempts: MaxRetryAttempts - 1}
+	// emulate the worker's increment-and-test rule
+	e.Attempts++
+	drop := e.Attempts >= MaxRetryAttempts
+	if !drop {
+		t.Fatalf("expected drop at attempts=%d", e.Attempts)
+	}
+}

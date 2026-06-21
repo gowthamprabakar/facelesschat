@@ -11,6 +11,13 @@ import (
 	"github.com/terminalphone-chat/core/storage"
 )
 
+// GroupHandler processes an incoming GROUP frame. Set by the mobile/daemon layer,
+// which holds per-peer secrets and group storage. nil = groups disabled.
+type GroupHandler func(session *Session, store *storage.Store, msg *protocol.Message)
+
+// OnGroup, if set, is invoked for every received GROUP frame.
+var OnGroup GroupHandler
+
 // MaxTextB64 is the base64 ceiling for a 4 KB text payload (incl. OpenSSL salt
 // header). Text MSG/SYNC larger than this is REJECTed.
 const MaxTextB64 = 5500
@@ -113,6 +120,11 @@ func HandleMessages(session *Session, store *storage.Store, secret string, idle 
 				}
 				store.AppendMessage(peerOnion, d)
 				notify(onRecv, d)
+			}
+
+		case protocol.TypeGroup:
+			if OnGroup != nil {
+				OnGroup(session, store, msg)
 			}
 
 		case protocol.TypePing:

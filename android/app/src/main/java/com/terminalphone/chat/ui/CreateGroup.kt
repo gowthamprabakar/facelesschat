@@ -1,0 +1,60 @@
+package com.terminalphone.chat.ui
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import mobile.Mobile
+import org.json.JSONArray
+
+@Composable
+fun CreateGroupScreen(nav: Navigator) {
+    var name by remember { mutableStateOf("") }
+    var contacts by remember { mutableStateOf(listOf<Contact>()) }
+    val selected = remember { mutableStateListOf<String>() }
+    var err by remember { mutableStateOf("") }
+    LaunchedEffect(Unit) { while (true) { contacts = Repo.contacts(); kotlinx.coroutines.delay(2000) } }
+
+    TermScaffold {
+        TermText("< back", modifier = Modifier.clickableBack(nav))
+        SectionHeader("new group")
+        TermField(name, { name = it }, "group name", Modifier.fillMaxWidth())
+        SectionHeader("members")
+        LazyColumn(Modifier.weight(1f)) {
+            if (contacts.isEmpty()) {
+                item { TermText("no contacts yet — add a contact first", color = Term.dim) }
+            }
+            items(contacts) { c ->
+                val on = selected.contains(c.onion)
+                TermText(
+                    (if (on) "[x] " else "[ ] ") + c.label,
+                    color = if (on) Term.green else Term.dim,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            if (on) selected.remove(c.onion) else selected.add(c.onion)
+                        }
+                        .padding(vertical = 6.dp)
+                )
+            }
+        }
+        if (err.isNotEmpty()) TermText(err, color = Term.red)
+        Row {
+            TermButton("cancel", { nav.back() })
+            Spacer(Modifier.width(12.dp))
+            TermButton("create", {
+                if (name.isBlank() || selected.isEmpty()) {
+                    err = "name + at least one member"
+                    return@TermButton
+                }
+                val arr = JSONArray()
+                selected.forEach { arr.put(it) }
+                val gid = runCatching { Mobile.createGroup(name.trim(), arr.toString()) }.getOrDefault("")
+                if (gid.isEmpty()) err = "create failed" else nav.replace(Screen.GroupChat(gid))
+            })
+        }
+    }
+}

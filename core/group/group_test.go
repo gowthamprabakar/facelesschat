@@ -1,0 +1,110 @@
+package group
+
+import (
+	"encoding/json"
+	"testing"
+)
+
+func TestFrameRoundTrip(t *testing.T) {
+	key, err := NewKeyHex()
+	if err != nil || len(key) != 64 {
+		t.Fatalf("key=%q err=%v", key, err)
+	}
+	gid := "abc123abc123abc123abc123abc12300"
+	frame, err := BuildFrame(gid, 2, SubMSG, []byte("hello group"), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// frame begins with GROUP:<id>:2:MSG:
+	if got := frame[:len("GROUP:"+gid+":2:MSG:")]; got != "GROUP:"+gid+":2:MSG:" {
+		t.Fatalf("frame prefix = %q", got)
+	}
+	// parse the part after "GROUP:" the way protocol.Parse splits Fields
+	// Fields = split(payloadAfterFirstColon, ":") => [id, epoch, subtype, b64]
+	payload := frame[len("GROUP:"):]
+	fields := splitColon(payload)
+	pf, err := ParseFrame(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pf.GroupID != gid || pf.Epoch != 2 || pf.Subtype != SubMSG {
+		t.Fatalf("parsed = %+v", pf)
+	}
+	plain, err := DecryptPayload(pf.B64, key)
+	if err != nil || string(plain) != "hello group" {
+		t.Fatalf("decrypt = %q err=%v", plain, err)
+	}
+	// wrong key fails
+	other, _ := NewKeyHex()
+	if _, err := DecryptPayload(pf.B64, other); err == nil {
+		t.Fatal("decrypt with wrong key should fail")
+	}
+}
+
+func TestInvitePayloadRoundTrip(t *testing.T) {
+	secret := "one-to-one-secret"
+	inv := InvitePayload{
+		GroupID: "g1", Name: "crew", Epoch: 0, GroupKey: "deadbeef",
+		Members: []string{"a.onion", "b.onion"}, TS: 99,
+	}
+	pt, _ := json.Marshal(inv)
+	// INVITE travels over the 1:1 channel: encrypt with the peer secret
+	frame, err := BuildFrame("g1", 0, SubInvite, pt, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := splitColon(frame[len("GROUP:"):])
+	pf, _ := ParseFrame(fields)
+	plain, err := DecryptPayload(pf.B64, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got InvitePayload
+	if json.Unmarshal(plain, &got) != nil || got.GroupKey != "deadbeef" || len(got.Members) != 2 || got.Name != "crew" {
+		t.Fatalf("invite = %+v", got)
+	}
+}
+
+func TestG2Payloads(t *testing.T) {
+	// ADD/REMOVE travel under the group key; KEY under the 1:1 secret.
+	gkey, _ := NewKeyHex()
+	addPt, _ := json.Marshal(AddPayload{By: "a.onion", Member: "c.onion", TS: 5})
+	f, _ := BuildFrame("g", 1, SubAdd, addPt, gkey)
+	pf, err := ParseFrame(splitColon(f[len("GROUP:"):]))
+	if err != nil || pf.Subtype != SubAdd {
+		t.Fatalf("add parse: %+v err=%v", pf, err)
+	}
+	pl, _ := DecryptPayload(pf.B64, gkey)
+	var ap AddPayload
+	if json.Unmarshal(pl, &ap) != nil || ap.Member != "c.onion" || ap.By != "a.onion" {
+		t.Fatalf("add payload = %+v", ap)
+	}
+
+	secret := "one-to-one"
+	kp := KeyPayload{GroupID: "g", Epoch: 2, GroupKey: "newkeyhex", Members: []string{"a.onion", "b.onion"}, TS: 9}
+	kpt, _ := json.Marshal(kp)
+	kf, _ := BuildFrame("g", 2, SubKey, kpt, secret)
+	kpf, _ := ParseFrame(splitColon(kf[len("GROUP:"):]))
+	kpl, err := DecryptPayload(kpf.B64, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got KeyPayload
+	if json.Unmarshal(kpl, &got) != nil || got.Epoch != 2 || got.GroupKey != "newkeyhex" || len(got.Members) != 2 {
+		t.Fatalf("key payload = %+v", got)
+	}
+}
+
+func splitColon(s string) []string {
+	out := []string{}
+	cur := ""
+	for _, c := range s {
+		if c == ':' {
+			out = append(out, cur)
+			cur = ""
+		} else {
+			cur += string(c)
+		}
+	}
+	return append(out, cur)
+}

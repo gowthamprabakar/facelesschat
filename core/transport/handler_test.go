@@ -108,3 +108,39 @@ func TestHandleMessagesSyncDedupAndReject(t *testing.T) {
 		t.Errorf("m1 stored %d times, want 1 (dedup failed)", m1Count)
 	}
 }
+
+func TestHandleMessagesRoutesGroup(t *testing.T) {
+	const secret = "s"
+	store, _ := storage.NewStore(t.TempDir())
+	ln, _ := net.Listen("tcp", "127.0.0.1:0")
+	defer ln.Close()
+
+	got := make(chan string, 1)
+	OnGroup = func(_ *Session, _ *storage.Store, msg *protocol.Message) { got <- msg.Raw }
+	defer func() { OnGroup = nil }()
+
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		srv, err := NewSession(conn, "bob.onion", "aes-256-cbc", secret)
+		if err != nil {
+			return
+		}
+		HandleMessages(srv, store, secret, 5*time.Second, nil)
+	}()
+	conn, _ := net.Dial("tcp", ln.Addr().String())
+	cli, _ := NewSession(conn, "alice.onion", "aes-256-cbc", secret)
+	defer cli.Close()
+
+	cli.WriteMessage(protocol.NewMessage(protocol.TypeGroup, "gid:0:MSG:Zm9v"))
+	select {
+	case raw := <-got:
+		if raw != "GROUP:gid:0:MSG:Zm9v" {
+			t.Fatalf("routed raw = %q", raw)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("GROUP frame not routed")
+	}
+}
