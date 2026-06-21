@@ -14,8 +14,11 @@ class MainActivity : ComponentActivity() {
         setContent {
             val nav = remember { Navigator(Screen.Boot) }
             BackHandler(enabled = true) { if (!nav.back()) finish() }
-            when (nav.current) {
+            when (val s = nav.current) {
                 is Screen.Boot -> BootScreen(nav)
+                is Screen.Home -> HomeScreen(nav)
+                is Screen.Chat -> ChatScreen(nav, s.onion)
+                is Screen.AddContact -> AddContactScreen(nav)
                 else -> TermScaffold { TermText("loading…", color = Term.dim) }
             }
         }
