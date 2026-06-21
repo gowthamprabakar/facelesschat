@@ -66,7 +66,8 @@ class TorService : Service() {
     private fun scanIncoming(onNew: (peer: String, body: String) -> Unit) {
         val contacts = runCatching { JSONArray(Mobile.contacts()) }.getOrNull() ?: return
         for (i in 0 until contacts.length()) {
-            val peer = contacts.optString(i)
+            val peer = contacts.optJSONObject(i)?.optString("onion").orEmpty()
+            if (peer.isEmpty()) continue
             val msgs = runCatching { JSONArray(Mobile.messages(peer)) }.getOrNull() ?: continue
             for (j in 0 until msgs.length()) {
                 val m = msgs.optJSONObject(j) ?: continue
