@@ -15,6 +15,8 @@ sealed class Screen {
     data object VoiceRecord : Screen()
     data class ImageAttach(val onion: String) : Screen()
     data class ImageViewer(val msgId: String) : Screen()
+    data object CreateGroup : Screen()
+    data class GroupChat(val groupId: String) : Screen()
 }
 
 class Navigator(start: Screen) {
