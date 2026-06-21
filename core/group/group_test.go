@@ -95,6 +95,28 @@ func TestG2Payloads(t *testing.T) {
 	}
 }
 
+func TestReactPayloadRoundTrip(t *testing.T) {
+	gkey, _ := NewKeyHex()
+	rp := ReactPayload{Sender: "a.onion", TargetMsgID: "m1", Emoji: "👍", On: true, TS: 7}
+	pt, _ := json.Marshal(rp)
+	f, err := BuildFrame("g", 0, SubReact, pt, gkey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pf, err := ParseFrame(splitColon(f[len("GROUP:"):]))
+	if err != nil || pf.Subtype != SubReact {
+		t.Fatalf("parse: %+v err=%v", pf, err)
+	}
+	plain, err := DecryptPayload(pf.B64, gkey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got ReactPayload
+	if json.Unmarshal(plain, &got) != nil || got.Emoji != "👍" || !got.On || got.TargetMsgID != "m1" {
+		t.Fatalf("react = %+v", got)
+	}
+}
+
 func splitColon(s string) []string {
 	out := []string{}
 	cur := ""

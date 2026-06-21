@@ -240,6 +240,48 @@ func (s *Store) ReadGroupSends(id string) ([]*GroupSendEntry, error) {
 	return out, nil
 }
 
+// ReactionEntry is one react/unreact event (append-only). Net state per
+// (Target,Sender,Emoji) is the latest by TS; On=true means it counts.
+type ReactionEntry struct {
+	Target string `json:"target"`
+	Sender string `json:"sender"`
+	Emoji  string `json:"emoji"`
+	On     bool   `json:"on"`
+	TS     int64  `json:"ts"`
+}
+
+// AppendReaction appends a reaction event (flock-protected).
+func (s *Store) AppendReaction(groupID string, r *ReactionEntry) error {
+	dir := s.GroupDir(groupID)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	p := filepath.Join(dir, "reactions.jsonl")
+	return appendJSONL(p, p+".lock", r)
+}
+
+// ReadReactions returns all reaction events for a group (append order).
+func (s *Store) ReadReactions(groupID string) ([]*ReactionEntry, error) {
+	data, err := os.ReadFile(filepath.Join(s.GroupDir(groupID), "reactions.jsonl"))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var out []*ReactionEntry
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		if line == "" {
+			continue
+		}
+		r := &ReactionEntry{}
+		if json.Unmarshal([]byte(line), r) == nil {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
 // RemoveGroupSend removes the (msgID, target) delivery entry by rewriting the queue.
 func (s *Store) RemoveGroupSend(id, msgID, target string) error {
 	p := filepath.Join(s.GroupDir(id), "queue.jsonl")

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"sort"
 	"sync"
 	"time"
 
@@ -626,6 +627,100 @@ func firstSecret(onion string) string {
 	return ""
 }
 
+// ReactGroup adds (on=true) or removes (on=false) an emoji reaction on a group
+// message and broadcasts it to active members.
+func ReactGroup(groupID, targetMsgID, emoji string, on bool) error {
+	if store == nil || svc == nil {
+		return fmt.Errorf("not started")
+	}
+	meta, err := store.ReadGroupMeta(groupID)
+	if err != nil {
+		return fmt.Errorf("unknown group")
+	}
+	keyHex, err := store.GroupKey(groupID, meta.Epoch)
+	if err != nil {
+		return err
+	}
+	me := svc.OnionAddress()
+	now := time.Now().UnixMilli()
+
+	if err := store.AppendReaction(groupID, &storage.ReactionEntry{
+		Target: targetMsgID, Sender: me, Emoji: emoji, On: on, TS: now}); err != nil {
+		return err
+	}
+
+	rp := group.ReactPayload{Sender: me, TargetMsgID: targetMsgID, Emoji: emoji, On: on, TS: now}
+	pt, _ := json.Marshal(rp)
+	frame, err := group.BuildFrame(groupID, meta.Epoch, group.SubReact, pt, keyHex)
+	if err != nil {
+		return err
+	}
+	for _, m := range meta.Members {
+		if m.Status == "active" && m.Onion != me {
+			queueGroupFrame(groupID, fmt.Sprintf("react-%s-%s-%d-%s", targetMsgID, emoji, now, m.Onion), m.Onion, frame)
+		}
+	}
+	go kickGroupDelivery()
+	return nil
+}
+
+// GroupReactions returns aggregated reactions as JSON [{target,emoji,count,mine}].
+// Aggregation is last-writer-wins per (sender,target,emoji); only on=true counts.
+func GroupReactions(groupID string) string {
+	if store == nil {
+		return "[]"
+	}
+	events, _ := store.ReadReactions(groupID)
+	me := ""
+	if svc != nil {
+		me = svc.OnionAddress()
+	}
+	// latest event per (target|emoji|sender)
+	type k struct{ target, emoji, sender string }
+	latest := map[k]*storage.ReactionEntry{}
+	for _, e := range events {
+		key := k{e.Target, e.Emoji, e.Sender}
+		if cur, ok := latest[key]; !ok || e.TS >= cur.TS {
+			latest[key] = e
+		}
+	}
+	// aggregate counts per (target,emoji)
+	type ag struct {
+		Target string `json:"target"`
+		Emoji  string `json:"emoji"`
+		Count  int    `json:"count"`
+		Mine   bool   `json:"mine"`
+	}
+	byTE := map[string]*ag{}
+	for key, e := range latest {
+		if !e.On {
+			continue
+		}
+		id := key.target + "\x00" + key.emoji
+		a, ok := byTE[id]
+		if !ok {
+			a = &ag{Target: key.target, Emoji: key.emoji}
+			byTE[id] = a
+		}
+		a.Count++
+		if key.sender == me {
+			a.Mine = true
+		}
+	}
+	out := make([]*ag, 0, len(byTE))
+	for _, a := range byTE {
+		out = append(out, a)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Target != out[j].Target {
+			return out[i].Target < out[j].Target
+		}
+		return out[i].Emoji < out[j].Emoji
+	})
+	b, _ := json.Marshal(out)
+	return string(b)
+}
+
 // GroupMessages returns a group's message log as a JSON array.
 func GroupMessages(groupID string) string {
 	if store == nil {
@@ -889,5 +984,25 @@ func handleGroupFrame(session *transport.Session, st *storage.Store, msg *protoc
 			return
 		}
 		st.SetGroupKey(kp.GroupID, kp.Epoch, kp.GroupKey) // key — MUST be last write
+
+	case group.SubReact:
+		keyHex, err := st.GroupKey(pf.GroupID, pf.Epoch)
+		if err != nil {
+			return
+		}
+		plain, err := group.DecryptPayload(pf.B64, keyHex)
+		if err != nil {
+			return
+		}
+		var rp group.ReactPayload
+		if json.Unmarshal(plain, &rp) != nil {
+			return
+		}
+		meta, err := st.ReadGroupMeta(pf.GroupID)
+		if err != nil || !isActiveMember(meta, rp.Sender) {
+			return // ignore reactions from non-members
+		}
+		st.AppendReaction(pf.GroupID, &storage.ReactionEntry{
+			Target: rp.TargetMsgID, Sender: rp.Sender, Emoji: rp.Emoji, On: rp.On, TS: rp.TS})
 	}
 }

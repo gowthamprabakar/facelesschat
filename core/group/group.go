@@ -19,6 +19,7 @@ const (
 	SubAdd    = "ADD"
 	SubRemove = "REMOVE"
 	SubKey    = "KEY"
+	SubReact  = "REACT"
 )
 
 // NewKeyHex returns a fresh 32-byte group key as lowercase hex.
@@ -106,6 +107,17 @@ type RemovePayload struct {
 	By     string `json:"by"`
 	Member string `json:"member"`
 	TS     int64  `json:"ts"`
+}
+
+// ReactPayload is the plaintext of a SubReact frame (group-key encrypted).
+// On=true adds the reaction; On=false removes it. Latest by TS per
+// (sender,target,emoji) wins.
+type ReactPayload struct {
+	Sender      string `json:"sender"`
+	TargetMsgID string `json:"target_msg_id"`
+	Emoji       string `json:"emoji"`
+	On          bool   `json:"on"`
+	TS          int64  `json:"ts"`
 }
 
 // KeyPayload distributes a rotated group key to a remaining member

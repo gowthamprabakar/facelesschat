@@ -1,6 +1,24 @@
 package storage
 
-import "testing"
+import (
+	"testing"
+)
+
+func TestReactionStore(t *testing.T) {
+	s, _ := NewStore(t.TempDir())
+	gid := "g1g1g1g1g1g1g1g1g1g1g1g1g1g1g100"
+	s.CreateGroupMeta(&GroupMeta{ID: gid, Name: "x", CreatedAt: 1, KeysByEpoch: map[string]string{}})
+
+	s.AppendReaction(gid, &ReactionEntry{Target: "m1", Sender: "a.onion", Emoji: "👍", On: true, TS: 10})
+	s.AppendReaction(gid, &ReactionEntry{Target: "m1", Sender: "b.onion", Emoji: "👍", On: true, TS: 11})
+	rs, err := s.ReadReactions(gid)
+	if err != nil || len(rs) != 2 {
+		t.Fatalf("reactions = %d err=%v", len(rs), err)
+	}
+	if rs[0].Emoji != "👍" || rs[0].Sender != "a.onion" {
+		t.Fatalf("first = %+v", rs[0])
+	}
+}
 
 func TestApplyMemberLWW(t *testing.T) {
 	m := &GroupMeta{Members: []GroupMember{{Onion: "a.onion", Status: "active", ChangeTS: 10}}}
