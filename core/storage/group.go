@@ -65,6 +65,9 @@ func (s *Store) CreateGroupMeta(meta *GroupMeta) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
+	if _, err := os.Stat(filepath.Join(dir, "meta.json")); err == nil {
+		return nil // already exists — don't overwrite
+	}
 	if meta.KeysByEpoch == nil {
 		meta.KeysByEpoch = map[string]string{}
 	}
@@ -246,8 +249,22 @@ func (s *Store) RemoveGroupSend(id, msgID, target string) error {
 		if e.MsgID == msgID && e.Target == target {
 			continue
 		}
-		b, _ := json.Marshal(e)
-		f.Write(append(b, '\n')) //nolint:errcheck
+		b, err := json.Marshal(e)
+		if err != nil {
+			f.Close()
+			os.Remove(tmp)
+			return err
+		}
+		if _, err := f.Write(append(b, '\n')); err != nil {
+			f.Close()
+			os.Remove(tmp)
+			return err
+		}
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return err
 	}
 	f.Close()
 	return os.Rename(tmp, p)
