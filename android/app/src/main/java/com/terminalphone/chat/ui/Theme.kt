@@ -86,3 +86,5 @@ fun TermField(
         },
     )
 }
+
+fun Modifier.clickableBack(nav: Navigator): Modifier = this.clickable { nav.back() }
