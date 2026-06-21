@@ -268,7 +268,8 @@ func Stop() error {
 	if svc == nil {
 		return nil
 	}
-	setStatus("Stopping...")
+	status = "Stopping..." // mu already held; setStatus would re-lock and deadlock
+	log.Printf("status: Stopping...")
 	if svcCancel != nil {
 		svcCancel()
 	}
@@ -281,7 +282,8 @@ func Stop() error {
 	if err != nil {
 		return fmt.Errorf("tor stop: %w", err)
 	}
-	setStatus("Stopped")
+	status = "Stopped"
+	log.Printf("status: Stopped")
 	return nil
 }
 
