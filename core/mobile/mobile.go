@@ -349,6 +349,80 @@ func activeOnions(meta *storage.GroupMeta) []string {
 	return out
 }
 
+// RemoveFromGroup kicks a member: broadcast REMOVE (old epoch, everyone reads),
+// rotate to a new epoch key, and hand the new key (1:1-encrypted) to each
+// remaining member we share a contact secret with. The kicked member never gets
+// the new key, so it is locked out of all future messages.
+func RemoveFromGroup(groupID, target string) error {
+	if store == nil || svc == nil {
+		return fmt.Errorf("not started")
+	}
+	me := svc.OnionAddress()
+	if target == me {
+		return fmt.Errorf("use leave to remove yourself")
+	}
+	meta, err := store.ReadGroupMeta(groupID)
+	if err != nil {
+		return fmt.Errorf("unknown group")
+	}
+	if !isActiveMember(meta, me) {
+		return fmt.Errorf("you are not a member of this group")
+	}
+	oldEpoch := meta.Epoch
+	oldKey, err := store.GroupKey(groupID, oldEpoch)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UnixMilli()
+
+	// 1. REMOVE announcement (old epoch) to all active members incl target.
+	rp := group.RemovePayload{By: me, Member: target, TS: now}
+	if rpt, e := json.Marshal(rp); e == nil {
+		if rf, e2 := group.BuildFrame(groupID, oldEpoch, group.SubRemove, rpt, oldKey); e2 == nil {
+			for _, m := range meta.Members {
+				if m.Status == "active" && m.Onion != me {
+					queueGroupFrame(groupID, "rm-"+target+"-"+m.Onion, m.Onion, rf)
+				}
+			}
+		}
+	}
+
+	// 2. Apply removal locally + rotate the key.
+	meta.ApplyMember(target, "removed", me, now)
+	newEpoch := oldEpoch + 1
+	newKey, err := group.NewKeyHex()
+	if err != nil {
+		return err
+	}
+	if err := store.SetGroupKey(groupID, newEpoch, newKey); err != nil {
+		return err
+	}
+	meta.Epoch = newEpoch
+	if err := store.WriteGroupMeta(groupID, meta); err != nil {
+		return err
+	}
+
+	// 3. Hand the new key (1:1-encrypted) to each remaining member we can reach.
+	kp := group.KeyPayload{GroupID: groupID, Epoch: newEpoch, GroupKey: newKey,
+		Members: activeOnions(meta), TS: now}
+	kpt, _ := json.Marshal(kp)
+	for _, m := range meta.Members {
+		if m.Status != "active" || m.Onion == me {
+			continue
+		}
+		secret, serr := store.SecretFor(m.Onion)
+		if serr != nil {
+			log.Printf("group %s: cannot re-key %s (no 1:1 secret) — partitioned until re-added", groupID, m.Onion)
+			continue
+		}
+		if kf, e := group.BuildFrame(groupID, newEpoch, group.SubKey, kpt, secret); e == nil {
+			queueGroupFrame(groupID, "key-"+m.Onion+"-"+fmt.Sprint(newEpoch), m.Onion, kf)
+		}
+	}
+	go kickGroupDelivery()
+	return nil
+}
+
 // AddToGroup adds an existing contact to a group: INVITE them (current key +
 // member list, 1:1-encrypted) and broadcast ADD to other members.
 func AddToGroup(groupID, onion string) error {
@@ -697,6 +771,11 @@ func handleGroupFrame(session *transport.Session, st *storage.Store, msg *protoc
 		if json.Unmarshal(plain, &m) != nil {
 			return
 		}
+		// Drop messages from non-members (guards against kicked members replaying old keys).
+		gmeta, gerr := st.ReadGroupMeta(pf.GroupID)
+		if gerr != nil || !knownMember(gmeta, m.Sender) {
+			return // ignore messages from non-members
+		}
 		// Dedup by message id.
 		existing, _ := st.ReadGroupMessages(pf.GroupID)
 		for _, ex := range existing {
@@ -755,5 +834,65 @@ func handleGroupFrame(session *transport.Session, st *storage.Store, msg *protoc
 		}
 		meta.ApplyMember(ap.Member, "active", ap.By, ap.TS)
 		st.WriteGroupMeta(pf.GroupID, meta)
+
+	case group.SubRemove:
+		// REMOVE is encrypted with the old epoch group key (so target can read it too).
+		keyHex, err := st.GroupKey(pf.GroupID, pf.Epoch)
+		if err != nil {
+			return
+		}
+		plain, err := group.DecryptPayload(pf.B64, keyHex)
+		if err != nil {
+			return
+		}
+		var rp group.RemovePayload
+		if json.Unmarshal(plain, &rp) != nil {
+			return
+		}
+		if rp.Member == svc.OnionAddress() {
+			os.RemoveAll(st.GroupDir(pf.GroupID)) // I was removed — drop the group
+			return
+		}
+		meta, err := st.ReadGroupMeta(pf.GroupID)
+		if err != nil {
+			return
+		}
+		meta.ApplyMember(rp.Member, "removed", rp.By, rp.TS)
+		st.WriteGroupMeta(pf.GroupID, meta)
+
+	case group.SubKey:
+		// KEY is 1:1-encrypted with our shared secret with the sender.
+		secret, err := st.SecretFor(session.Onion)
+		if err != nil {
+			return
+		}
+		plain, err := group.DecryptPayload(pf.B64, secret)
+		if err != nil {
+			return
+		}
+		var kp group.KeyPayload
+		if json.Unmarshal(plain, &kp) != nil {
+			return
+		}
+		meta, err := st.ReadGroupMeta(kp.GroupID)
+		if err != nil {
+			return
+		}
+		st.SetGroupKey(kp.GroupID, kp.Epoch, kp.GroupKey)
+		if kp.Epoch > meta.Epoch {
+			meta.Epoch = kp.Epoch
+		}
+		// Reconcile membership to the post-rekey set: listed -> active, others -> removed.
+		listed := map[string]bool{}
+		for _, o := range kp.Members {
+			listed[o] = true
+			meta.ApplyMember(o, "active", "", kp.TS)
+		}
+		for i := range meta.Members {
+			if !listed[meta.Members[i].Onion] && meta.Members[i].Onion != svc.OnionAddress() {
+				meta.ApplyMember(meta.Members[i].Onion, "removed", "", kp.TS)
+			}
+		}
+		st.WriteGroupMeta(kp.GroupID, meta)
 	}
 }
