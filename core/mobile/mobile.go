@@ -692,7 +692,6 @@ func GroupReactions(groupID string) string {
 		Mine   bool   `json:"mine"`
 	}
 	byTE := map[string]*ag{}
-	order := []string{}
 	for key, e := range latest {
 		if !e.On {
 			continue
@@ -702,16 +701,15 @@ func GroupReactions(groupID string) string {
 		if !ok {
 			a = &ag{Target: key.target, Emoji: key.emoji}
 			byTE[id] = a
-			order = append(order, id)
 		}
 		a.Count++
 		if key.sender == me {
 			a.Mine = true
 		}
 	}
-	out := make([]*ag, 0, len(order))
-	for _, id := range order {
-		out = append(out, byTE[id])
+	out := make([]*ag, 0, len(byTE))
+	for _, a := range byTE {
+		out = append(out, a)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Target != out[j].Target {
