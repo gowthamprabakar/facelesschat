@@ -328,16 +328,6 @@ func isActiveMember(meta *storage.GroupMeta, onion string) bool {
 	return false
 }
 
-// knownMember reports whether onion appears in meta.Members (any status).
-func knownMember(meta *storage.GroupMeta, onion string) bool {
-	for _, m := range meta.Members {
-		if m.Onion == onion {
-			return true
-		}
-	}
-	return false
-}
-
 // activeOnions returns the onions of all active members.
 func activeOnions(meta *storage.GroupMeta) []string {
 	out := []string{}
@@ -394,11 +384,11 @@ func RemoveFromGroup(groupID, target string) error {
 	if err != nil {
 		return err
 	}
-	if err := store.SetGroupKey(groupID, newEpoch, newKey); err != nil {
+	meta.Epoch = newEpoch
+	if err := store.WriteGroupMeta(groupID, meta); err != nil { // membership + new epoch
 		return err
 	}
-	meta.Epoch = newEpoch
-	if err := store.WriteGroupMeta(groupID, meta); err != nil {
+	if err := store.SetGroupKey(groupID, newEpoch, newKey); err != nil { // adds key — MUST be last write
 		return err
 	}
 
@@ -771,10 +761,10 @@ func handleGroupFrame(session *transport.Session, st *storage.Store, msg *protoc
 		if json.Unmarshal(plain, &m) != nil {
 			return
 		}
-		// Drop messages from non-members (guards against kicked members replaying old keys).
+		// Drop messages from non-active-members (guards against kicked members replaying old keys).
 		gmeta, gerr := st.ReadGroupMeta(pf.GroupID)
-		if gerr != nil || !knownMember(gmeta, m.Sender) {
-			return // ignore messages from non-members
+		if gerr != nil || !isActiveMember(gmeta, m.Sender) {
+			return // ignore messages from non-active-members
 		}
 		// Dedup by message id.
 		existing, _ := st.ReadGroupMessages(pf.GroupID)
@@ -878,21 +868,26 @@ func handleGroupFrame(session *transport.Session, st *storage.Store, msg *protoc
 		if err != nil {
 			return
 		}
-		st.SetGroupKey(kp.GroupID, kp.Epoch, kp.GroupKey)
+		if !isActiveMember(meta, session.Onion) {
+			return // only an active member may hand us a new key
+		}
 		if kp.Epoch > meta.Epoch {
 			meta.Epoch = kp.Epoch
 		}
-		// Reconcile membership to the post-rekey set: listed -> active, others -> removed.
 		listed := map[string]bool{}
 		for _, o := range kp.Members {
 			listed[o] = true
 			meta.ApplyMember(o, "active", "", kp.TS)
 		}
+		me := svc.OnionAddress()
 		for i := range meta.Members {
-			if !listed[meta.Members[i].Onion] && meta.Members[i].Onion != svc.OnionAddress() {
+			if !listed[meta.Members[i].Onion] && meta.Members[i].Onion != me {
 				meta.ApplyMember(meta.Members[i].Onion, "removed", "", kp.TS)
 			}
 		}
-		st.WriteGroupMeta(kp.GroupID, meta)
+		if err := st.WriteGroupMeta(kp.GroupID, meta); err != nil { // membership + epoch
+			return
+		}
+		st.SetGroupKey(kp.GroupID, kp.Epoch, kp.GroupKey) // key — MUST be last write
 	}
 }
