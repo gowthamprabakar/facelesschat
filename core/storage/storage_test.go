@@ -352,3 +352,37 @@ func splitLines(s string) []string {
 	}
 	return result
 }
+
+func TestNicknameUnreadClearSummary(t *testing.T) {
+	s, err := NewStore(t.TempDir())
+	if err != nil { t.Fatal(err) }
+	onion := "abc.onion"
+	s.InitConv(onion, &ConversationMeta{CreatedAt: 1})
+
+	// nickname
+	if err := s.SetDisplayName(onion, "alice"); err != nil { t.Fatal(err) }
+	m, _ := s.ReadMeta(onion)
+	if m.DisplayName != "alice" { t.Fatalf("nickname = %q", m.DisplayName) }
+
+	// two incoming, one outgoing
+	s.AppendMessage(onion, &Message{ID: "i1", Dir: "in", Type: "text", Body: "hi", TS: 10, Status: StatusDelivered})
+	s.AppendMessage(onion, &Message{ID: "o1", Dir: "out", Type: "text", Body: "yo", TS: 11, Status: StatusSent})
+	s.AppendMessage(onion, &Message{ID: "i2", Dir: "in", Type: "text", Body: "there", TS: 12, Status: StatusDelivered})
+
+	if n, _ := s.IncomingCount(onion); n != 2 { t.Fatalf("incoming = %d", n) }
+	if u, _ := s.Unread(onion); u != 2 { t.Fatalf("unread = %d, want 2", u) }
+	if err := s.SetLastRead(onion); err != nil { t.Fatal(err) }
+	if u, _ := s.Unread(onion); u != 0 { t.Fatalf("unread after read = %d, want 0", u) }
+
+	last, _ := s.LastMessage(onion)
+	if last == nil || last.ID != "i2" { t.Fatalf("last = %+v", last) }
+
+	sums, _ := s.ListConversationSummaries()
+	if len(sums) != 1 { t.Fatalf("summaries = %d", len(sums)) }
+	if sums[0].Nickname != "alice" || sums[0].LastBody != "there" || sums[0].LastDir != "in" {
+		t.Fatalf("summary = %+v", sums[0])
+	}
+
+	if err := s.ClearMessages(onion); err != nil { t.Fatal(err) }
+	if msgs, _ := s.ReadMessages(onion); len(msgs) != 0 { t.Fatalf("after clear = %d", len(msgs)) }
+}
