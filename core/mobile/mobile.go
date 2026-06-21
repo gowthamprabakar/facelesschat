@@ -1004,5 +1004,103 @@ func handleGroupFrame(session *transport.Session, st *storage.Store, msg *protoc
 		}
 		st.AppendReaction(pf.GroupID, &storage.ReactionEntry{
 			Target: rp.TargetMsgID, Sender: rp.Sender, Emoji: rp.Emoji, On: rp.On, TS: rp.TS})
+	case group.SubDigest:
+		// DIGEST is 1:1-encrypted with our shared secret with the dialer.
+		// We reply by ENQUEUING what the dialer lacks (delivered by the worker),
+		// never by writing back on this session. Best-effort.
+		dialer := session.Onion
+		secret, err := st.SecretFor(dialer)
+		if err != nil {
+			return
+		}
+		plain, err := group.DecryptPayload(pf.B64, secret)
+		if err != nil {
+			return
+		}
+		var dp group.DigestPayload
+		if json.Unmarshal(plain, &dp) != nil {
+			return
+		}
+		meta, err := st.ReadGroupMeta(dp.GroupID)
+		if err != nil {
+			return
+		}
+		// LWW-merge the dialer's member list into ours.
+		for _, dm := range dp.Members {
+			meta.ApplyMember(dm.Onion, dm.Status, dm.AddedBy, dm.ChangeTS)
+		}
+		if err := st.WriteGroupMeta(dp.GroupID, meta); err != nil {
+			return
+		}
+		// No-backfill floor + active gate for the dialer, from the merged list.
+		var joinTS int64
+		peerActive := false
+		for _, m := range meta.Members {
+			if m.Onion == dialer {
+				joinTS = m.ChangeTS
+				peerActive = m.Status == "active"
+				break
+			}
+		}
+		if !peerActive {
+			return // never reconcile or re-key a non-active member
+		}
+		// Build our side of the comparison.
+		msgs, _ := st.ReadGroupMessages(dp.GroupID)
+		myMsgs := make([]msgRef, 0, len(msgs))
+		bodyByID := make(map[string]*storage.GroupMessage, len(msgs))
+		for _, m := range msgs {
+			myMsgs = append(myMsgs, msgRef{ID: m.ID, TS: m.TS})
+			bodyByID[m.ID] = m
+		}
+		reacts, _ := st.ReadReactions(dp.GroupID)
+		myReacts := make([]group.DigestReact, 0, len(reacts))
+		for _, r := range reacts {
+			myReacts = append(myReacts, group.DigestReact{Target: r.Target, Sender: r.Sender, Emoji: r.Emoji, TS: r.TS})
+		}
+		plan := digestPushPlan(myMsgs, myReacts, dp, joinTS, meta.Epoch, peerActive)
+
+		keyHex, kerr := st.GroupKey(dp.GroupID, meta.Epoch)
+		if kerr != nil {
+			return // we have no current key; cannot re-encrypt pushes
+		}
+		// 1) KEY first, so it arrives before content the dialer cannot yet decrypt.
+		if plan.SendKey {
+			active := make([]string, 0, len(meta.Members))
+			for _, m := range meta.Members {
+				if m.Status == "active" {
+					active = append(active, m.Onion)
+				}
+			}
+			kp := group.KeyPayload{GroupID: dp.GroupID, Epoch: meta.Epoch, GroupKey: keyHex, Members: active, TS: time.Now().UnixMilli()}
+			if pt, e := json.Marshal(kp); e == nil {
+				if frame, e2 := group.BuildFrame(dp.GroupID, meta.Epoch, group.SubKey, pt, secret); e2 == nil {
+					queueGroupFrame(dp.GroupID, fmt.Sprintf("g4key-%d-%s", meta.Epoch, dialer), dialer, frame)
+				}
+			}
+		}
+		// 2) Missing messages, re-encrypted at the current epoch.
+		for _, id := range plan.MsgIDs {
+			gm := bodyByID[id]
+			if gm == nil {
+				continue
+			}
+			mp := group.MsgPayload{Sender: gm.Sender, MsgID: gm.ID, Body: gm.Body, TS: gm.TS}
+			if pt, e := json.Marshal(mp); e == nil {
+				if frame, e2 := group.BuildFrame(dp.GroupID, meta.Epoch, group.SubMSG, pt, keyHex); e2 == nil {
+					queueGroupFrame(dp.GroupID, gm.ID, dialer, frame)
+				}
+			}
+		}
+		// 3) Missing reactions, re-encrypted at the current epoch.
+		for _, r := range plan.Reactions {
+			rp := group.ReactPayload{Sender: r.Sender, TargetMsgID: r.Target, Emoji: r.Emoji, On: true, TS: r.TS}
+			if pt, e := json.Marshal(rp); e == nil {
+				if frame, e2 := group.BuildFrame(dp.GroupID, meta.Epoch, group.SubReact, pt, keyHex); e2 == nil {
+					queueGroupFrame(dp.GroupID, fmt.Sprintf("g4react-%s-%s-%d-%s", r.Target, r.Emoji, r.TS, dialer), dialer, frame)
+				}
+			}
+		}
+		go kickGroupDelivery()
 	}
 }
