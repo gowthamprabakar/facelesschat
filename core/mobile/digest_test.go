@@ -77,3 +77,13 @@ func TestDigestPushPlan_StaleReactionNotPushed(t *testing.T) {
 		t.Fatalf("stale reaction must not be pushed")
 	}
 }
+
+func TestDigestPushPlan_ReactionNoBackfill(t *testing.T) {
+	// reaction at ts 100 predates the peer's join at 250 -> must not be pushed,
+	// even though the peer has no entry for it.
+	myReacts := []group.DigestReact{{Target: "m1", Sender: "a.onion", Emoji: "👍", TS: 100}}
+	peer := group.DigestPayload{Epoch: 1}
+	if len(digestPushPlan(nil, myReacts, peer, 250, 1, true).Reactions) != 0 {
+		t.Fatalf("reaction predating peer join must not be pushed")
+	}
+}
