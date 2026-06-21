@@ -1,6 +1,7 @@
 package group
 
 import (
+	"encoding/json"
 	"testing"
 )
 
@@ -37,6 +38,30 @@ func TestFrameRoundTrip(t *testing.T) {
 	other, _ := NewKeyHex()
 	if _, err := DecryptPayload(pf.B64, other); err == nil {
 		t.Fatal("decrypt with wrong key should fail")
+	}
+}
+
+func TestInvitePayloadRoundTrip(t *testing.T) {
+	secret := "one-to-one-secret"
+	inv := InvitePayload{
+		GroupID: "g1", Name: "crew", Epoch: 0, GroupKey: "deadbeef",
+		Members: []string{"a.onion", "b.onion"}, TS: 99,
+	}
+	pt, _ := json.Marshal(inv)
+	// INVITE travels over the 1:1 channel: encrypt with the peer secret
+	frame, err := BuildFrame("g1", 0, SubInvite, pt, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := splitColon(frame[len("GROUP:"):])
+	pf, _ := ParseFrame(fields)
+	plain, err := DecryptPayload(pf.B64, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got InvitePayload
+	if json.Unmarshal(plain, &got) != nil || got.GroupKey != "deadbeef" || len(got.Members) != 2 || got.Name != "crew" {
+		t.Fatalf("invite = %+v", got)
 	}
 }
 

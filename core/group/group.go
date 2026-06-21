@@ -66,3 +66,27 @@ func DecryptPayload(b64, secretHex string) ([]byte, error) {
 	}
 	return crypto.Decrypt(enc, secretHex)
 }
+
+// MsgPayload is the plaintext of a SubMSG frame (group-key encrypted on the wire).
+type MsgPayload struct {
+	Sender string `json:"sender"`
+	MsgID  string `json:"msg_id"`
+	Body   string `json:"body"`
+	TS     int64  `json:"ts"`
+}
+
+// InvitePayload is the plaintext of a SubInvite frame (1:1-secret encrypted).
+type InvitePayload struct {
+	GroupID  string   `json:"group_id"`
+	Name     string   `json:"name"`
+	Epoch    int      `json:"epoch"`
+	GroupKey string   `json:"group_key"`
+	Members  []string `json:"members"`
+	TS       int64    `json:"ts"`
+}
+
+// LeavePayload is the plaintext of a SubLeave frame (group-key encrypted).
+type LeavePayload struct {
+	Sender string `json:"sender"`
+	TS     int64  `json:"ts"`
+}
