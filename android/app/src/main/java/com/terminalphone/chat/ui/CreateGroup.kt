@@ -7,6 +7,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import mobile.Mobile
 import org.json.JSONArray
 
@@ -16,6 +19,7 @@ fun CreateGroupScreen(nav: Navigator) {
     var contacts by remember { mutableStateOf(listOf<Contact>()) }
     val selected = remember { mutableStateListOf<String>() }
     var err by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) { while (true) { contacts = Repo.contacts(); kotlinx.coroutines.delay(2000) } }
 
     TermScaffold {
@@ -52,8 +56,10 @@ fun CreateGroupScreen(nav: Navigator) {
                 }
                 val arr = JSONArray()
                 selected.forEach { arr.put(it) }
-                val gid = runCatching { Mobile.createGroup(name.trim(), arr.toString()) }.getOrDefault("")
-                if (gid.isEmpty()) err = "create failed" else nav.replace(Screen.GroupChat(gid))
+                scope.launch {
+                    val gid = withContext(Dispatchers.IO) { runCatching { Mobile.createGroup(name.trim(), arr.toString()) }.getOrDefault("") }
+                    if (gid.isEmpty()) err = "create failed" else nav.replace(Screen.GroupChat(gid))
+                }
             })
         }
     }

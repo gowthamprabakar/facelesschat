@@ -7,7 +7,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import mobile.Mobile
 
 @Composable
@@ -18,6 +21,7 @@ fun HomeScreen(nav: Navigator) {
     var groups by remember { mutableStateOf(listOf<Group>()) }
     var cmd by remember { mutableStateOf("") }
     var err by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -31,8 +35,10 @@ fun HomeScreen(nav: Navigator) {
         val parts = cmd.trim().split(" ")
         when (parts.getOrNull(0)) {
             "/add" -> if (parts.size >= 3) {
-                val e = runCatching { Mobile.addContact(parts[1], parts[2]) }.exceptionOrNull()
-                err = if (e != null) (e.message ?: "add failed") else ""
+                scope.launch {
+                    val e = withContext(Dispatchers.IO) { runCatching { Mobile.addContact(parts[1], parts[2]) }.exceptionOrNull() }
+                    err = if (e != null) (e.message ?: "add failed") else ""
+                }
             } else err = "usage: /add <onion> <secret>"
             "/msg" -> if (parts.size >= 2) nav.go(Screen.Chat(parts[1])) else err = "usage: /msg <onion>"
             "/id" -> nav.go(Screen.Identity)

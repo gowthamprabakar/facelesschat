@@ -8,7 +8,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import mobile.Mobile
 import java.text.SimpleDateFormat
 import java.util.*
@@ -23,6 +26,7 @@ fun GroupChatScreen(nav: Navigator, groupId: String) {
     var pickFor by remember { mutableStateOf<String?>(null) }
     var input by remember { mutableStateOf("") }
     var err by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
     val scroll = rememberScrollState()
     LaunchedEffect(groupId) {
         while (true) {
@@ -40,7 +44,10 @@ fun GroupChatScreen(nav: Navigator, groupId: String) {
                 TermText("members", color = Term.dim, modifier = Modifier.clickable { nav.go(Screen.GroupMembers(groupId)) })
                 Spacer(Modifier.width(12.dp))
                 TermText("leave", color = Term.amber, modifier = Modifier.clickable {
-                    runCatching { Mobile.leaveGroup(groupId) }; nav.back()
+                    scope.launch {
+                        withContext(Dispatchers.IO) { runCatching { Mobile.leaveGroup(groupId) } }
+                        nav.back()
+                    }
                 })
             }
         }
@@ -58,7 +65,9 @@ fun GroupChatScreen(nav: Navigator, groupId: String) {
                             TermText("  ${r.emoji}${r.count} ",
                                 color = if (r.mine) Term.amber else Term.dim,
                                 modifier = Modifier.clickable {
-                                    runCatching { Mobile.reactGroup(groupId, r.target, r.emoji, !r.mine) }
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) { runCatching { Mobile.reactGroup(groupId, r.target, r.emoji, !r.mine) } }
+                                    }
                                 })
                         }
                     }
@@ -70,8 +79,10 @@ fun GroupChatScreen(nav: Navigator, groupId: String) {
             Row {
                 listOf("👍", "❤", "😂", "😮", "😢", "🔥").forEach { e ->
                     TermText("$e ", modifier = Modifier.clickable {
-                        runCatching { Mobile.reactGroup(groupId, target, e, true) }
-                        pickFor = null
+                        scope.launch {
+                            withContext(Dispatchers.IO) { runCatching { Mobile.reactGroup(groupId, target, e, true) } }
+                            pickFor = null
+                        }
                     }.padding(4.dp))
                 }
                 TermText("x", color = Term.dim, modifier = Modifier.clickable { pickFor = null }.padding(4.dp))
@@ -82,8 +93,8 @@ fun GroupChatScreen(nav: Navigator, groupId: String) {
             TermField(input, { input = it }, "message…", Modifier.weight(1f))
             TermButton("send", {
                 val t = input.trim()
-                if (t.isNotEmpty()) {
-                    val e = runCatching { Mobile.sendGroup(groupId, t) }.exceptionOrNull()
+                if (t.isNotEmpty()) scope.launch {
+                    val e = withContext(Dispatchers.IO) { runCatching { Mobile.sendGroup(groupId, t) }.exceptionOrNull() }
                     if (e != null) err = e.message ?: "send failed" else { input = ""; err = "" }
                 }
             })

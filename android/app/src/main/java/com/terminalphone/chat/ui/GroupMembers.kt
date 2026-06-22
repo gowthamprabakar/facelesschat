@@ -7,7 +7,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import mobile.Mobile
 
 @Composable
@@ -16,6 +19,7 @@ fun GroupMembersScreen(nav: Navigator, groupId: String) {
     var contacts by remember { mutableStateOf(listOf<Contact>()) }
     var err by remember { mutableStateOf("") }
     var confirmKick by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
 
     LaunchedEffect(groupId) {
         while (true) {
@@ -46,8 +50,10 @@ fun GroupMembersScreen(nav: Navigator, groupId: String) {
                         horizontalArrangement = Arrangement.SpaceBetween) {
                         TermText(c.label, color = Term.dim)
                         TermText("add", color = Term.green, modifier = Modifier.clickable {
-                            val e = runCatching { Mobile.addToGroup(groupId, c.onion) }.exceptionOrNull()
-                            err = e?.message ?: ""
+                            scope.launch {
+                                val e = withContext(Dispatchers.IO) { runCatching { Mobile.addToGroup(groupId, c.onion) }.exceptionOrNull() }
+                                err = e?.message ?: ""
+                            }
                         })
                     }
                 }
@@ -61,9 +67,11 @@ fun GroupMembersScreen(nav: Navigator, groupId: String) {
                 TermButton("cancel", { confirmKick = null })
                 Spacer(Modifier.width(12.dp))
                 TermButton("kick", {
-                    val e = runCatching { Mobile.removeFromGroup(groupId, onion) }.exceptionOrNull()
-                    err = e?.message ?: ""
-                    confirmKick = null
+                    scope.launch {
+                        val e = withContext(Dispatchers.IO) { runCatching { Mobile.removeFromGroup(groupId, onion) }.exceptionOrNull() }
+                        err = e?.message ?: ""
+                        confirmKick = null
+                    }
                 })
             }
         }

@@ -25,7 +25,7 @@ private fun qrBitmap(text: String, size: Int = 512): Bitmap? = runCatching {
 @Composable
 fun IdentityScreen(nav: Navigator) {
     val clip = LocalClipboardManager.current
-    var onion by remember { mutableStateOf(Repo.onion()) }
+    var onion by remember { mutableStateOf("") }
     LaunchedEffect(Unit) { if (onion.isEmpty()) onion = Repo.onion() }
     var bmp by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     LaunchedEffect(onion) {

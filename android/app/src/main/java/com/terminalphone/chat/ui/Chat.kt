@@ -9,7 +9,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import mobile.Mobile
 import java.text.SimpleDateFormat
 import java.util.*
@@ -29,13 +32,14 @@ fun ChatScreen(nav: Navigator, onion: String) {
     var msgs by remember { mutableStateOf(listOf<Msg>()) }
     var input by remember { mutableStateOf("") }
     var err by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
 
     val scrollState = rememberScrollState()
 
     LaunchedEffect(onion) {
         while (true) {
             msgs = Repo.messages(onion)
-            runCatching { Mobile.markRead(onion) }
+            withContext(Dispatchers.IO) { runCatching { Mobile.markRead(onion) } }
             delay(2000)
         }
     }
@@ -69,8 +73,8 @@ fun ChatScreen(nav: Navigator, onion: String) {
             TermField(input, { input = it }, "message…", Modifier.weight(1f))
             TermButton("send", {
                 val t = input.trim()
-                if (t.isNotEmpty()) {
-                    val e = runCatching { Mobile.send(onion, t) }.exceptionOrNull()
+                if (t.isNotEmpty()) scope.launch {
+                    val e = withContext(Dispatchers.IO) { runCatching { Mobile.send(onion, t) }.exceptionOrNull() }
                     if (e != null) err = e.message ?: "send failed" else { input = ""; err = "" }
                 }
             })
