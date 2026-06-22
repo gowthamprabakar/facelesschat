@@ -1,17 +1,19 @@
 package com.terminalphone.chat.ui
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 
 @Composable
-fun ImageViewerScreen(nav: Navigator, msgId: String) {
+fun ImageViewerScreen(nav: Navigator, onion: String, msgId: String) {
+    val path by produceState("", onion, msgId) { value = Repo.imagePath(onion, msgId) }
     TermScaffold {
-        TermText("< back", modifier = Modifier.clickableBack(nav))
-        SectionHeader("image")
-        Spacer(Modifier.height(12.dp))
-        TermText("image viewer — coming in Phase 5", color = Term.amber)
-        TermText("msg: $msgId", color = Term.dim)
+        ScreenHeader(nav, "image")
+        if (path.isNotEmpty()) {
+            AsyncImage(model = path, contentDescription = "image", modifier = Modifier.fillMaxWidth())
+        } else {
+            EmptyState("image unavailable")
+        }
     }
 }

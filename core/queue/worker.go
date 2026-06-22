@@ -98,8 +98,8 @@ func SyncQueue(session *transport.Session, store *storage.Store, peerOnion strin
 	secret := session.Secret // Use the session's established secret
 
 	for _, msg := range queue {
-		// Encode payload based on type
-		var b64Payload string
+		// Build the wire frame for this queued message by type.
+		var frame *protocol.Message
 		switch msg.Type {
 		case "text":
 			enc, err := crypto.Encrypt([]byte(msg.Body), secret)
@@ -107,22 +107,29 @@ func SyncQueue(session *transport.Session, store *storage.Store, peerOnion strin
 				log.Printf("SYNC encrypt error for %s: %v", msg.ID, err)
 				continue
 			}
-			b64Payload = base64.StdEncoding.EncodeToString(enc)
-		case "voice":
-			// Voice file data handled by caller
-			continue
+			b64 := base64.StdEncoding.EncodeToString(enc)
+			frame = protocol.NewMessage(protocol.TypeSync,
+				fmt.Sprintf("%s:%s:%d:%s", msg.ID, msg.Type, msg.TS, b64))
 		case "image":
-			// Image file data handled by caller
-			continue
+			data, err := store.ReadMediaFile(peerOnion, msg.ID, storage.FileTypeImage)
+			if err != nil {
+				log.Printf("image read error for %s: %v", msg.ID, err)
+				continue
+			}
+			enc, err := crypto.Encrypt(data, secret)
+			if err != nil {
+				log.Printf("image encrypt error for %s: %v", msg.ID, err)
+				continue
+			}
+			b64 := base64.StdEncoding.EncodeToString(enc)
+			frame = protocol.NewMessage(protocol.TypeImage,
+				fmt.Sprintf("%s:%s", msg.ID, b64))
 		default:
 			continue
 		}
 
-		syncPayload := fmt.Sprintf("%s:%s:%d:%s", msg.ID, msg.Type, msg.TS, b64Payload)
-		syncMsg := protocol.NewMessage(protocol.TypeSync, syncPayload)
-
-		if err := session.WriteMessage(syncMsg); err != nil {
-			log.Printf("SYNC send error for %s: %v", msg.ID, err)
+		if err := session.WriteMessage(frame); err != nil {
+			log.Printf("send error for %s: %v", msg.ID, err)
 			result.Failed++
 			continue
 		}

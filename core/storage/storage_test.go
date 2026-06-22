@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -351,6 +352,33 @@ func splitLines(s string) []string {
 		result = append(result, current)
 	}
 	return result
+}
+
+func TestWriteReadMediaFile(t *testing.T) {
+	dir := t.TempDir()
+	s, err := NewStore(dir)
+	if err != nil {
+		t.Fatalf("new store: %v", err)
+	}
+	onion := "peer.onion"
+	if err := s.InitConv(onion, &ConversationMeta{}); err != nil {
+		t.Fatalf("init conv: %v", err)
+	}
+	data := []byte{0x52, 0x49, 0x46, 0x46, 0x00, 0x01, 0x02} // fake webp bytes
+	path, err := s.WriteMediaFile(onion, "abc123", FileTypeImage, data)
+	if err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if path != s.FilePath(onion, "abc123", FileTypeImage) {
+		t.Fatalf("path mismatch: %s", path)
+	}
+	got, err := s.ReadMediaFile(onion, "abc123", FileTypeImage)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if !bytes.Equal(got, data) {
+		t.Fatalf("round-trip mismatch: %v != %v", got, data)
+	}
 }
 
 func TestNicknameUnreadClearSummary(t *testing.T) {

@@ -8,6 +8,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -65,7 +66,22 @@ fun ChatScreen(nav: Navigator, onion: String) {
                 for (m in run) {
                     when (m.type) {
                         "voice" -> TermText("▶ voice note", color = Term.dim, modifier = Modifier.padding(start = Space.md, top = Space.xs))
-                        "image" -> TermText("[image]", color = Term.dim, modifier = Modifier.padding(start = Space.md, top = Space.xs))
+                        "image" -> {
+                            val path by produceState("", m.id) { value = Repo.imagePath(onion, m.id) }
+                            if (path.isNotEmpty()) {
+                                coil.compose.AsyncImage(
+                                    model = path,
+                                    contentDescription = "image",
+                                    modifier = Modifier
+                                        .padding(start = Space.md, top = Space.xs)
+                                        .size(160.dp)
+                                        .clickable { nav.go(Screen.ImageViewer(onion, m.id)) },
+                                )
+                            } else {
+                                TermText("[image unavailable]", color = Term.dim,
+                                    modifier = Modifier.padding(start = Space.md, top = Space.xs))
+                            }
+                        }
                         else -> Row(Modifier.padding(start = Space.md, top = Space.xs)) {
                             TermText(m.body, modifier = Modifier.weight(1f, fill = false))
                             if (isMe) {

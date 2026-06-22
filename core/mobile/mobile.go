@@ -216,6 +216,63 @@ func Send(onion, text string) error {
 	return nil
 }
 
+// maxImageBytes is the encoded-image size cap (spec: 2 MiB WebP).
+const maxImageBytes = 2 << 20
+
+// SendImage stores an already-encoded WebP image and queues it for 1:1 delivery
+// as an encrypted IMAGE frame. Returns only local/validation errors.
+func SendImage(onion string, webp []byte) error {
+	if store == nil || svc == nil {
+		return fmt.Errorf("not started")
+	}
+	if len(webp) == 0 {
+		return fmt.Errorf("empty image")
+	}
+	if len(webp) > maxImageBytes {
+		return fmt.Errorf("image too large (%d > %d bytes)", len(webp), maxImageBytes)
+	}
+	secret, err := store.SecretFor(onion)
+	if err != nil {
+		return fmt.Errorf("no shared secret for %s — add the contact first", onion)
+	}
+	msgID := storage.GenerateMsgID(svc.OnionID())
+	path, err := store.WriteMediaFile(onion, msgID, storage.FileTypeImage, webp)
+	if err != nil {
+		return fmt.Errorf("store image: %w", err)
+	}
+	msg := &storage.Message{
+		ID: msgID, Dir: "out", Type: "image", File: path,
+		TS: time.Now().UnixMilli(), Status: storage.StatusPending,
+	}
+	store.InitConv(onion, nil)
+	store.AppendMessage(onion, msg)
+	store.AppendQueue(onion, msg)
+
+	// Best-effort immediate delivery; the retry worker covers offline peers.
+	go func() {
+		session, derr := dialer.Dial(svcCtx, tor.DialAddr(onion), secret)
+		if derr != nil {
+			return
+		}
+		defer session.Close()
+		queue.SyncQueue(session, store, onion)
+	}()
+	return nil
+}
+
+// ImagePath returns the absolute path to a stored image for a message, or "" if
+// it does not exist (so the UI can show a placeholder). Used by Coil.
+func ImagePath(onion, msgID string) string {
+	if store == nil {
+		return ""
+	}
+	p := store.FilePath(onion, msgID, storage.FileTypeImage)
+	if _, err := os.Stat(p); err != nil {
+		return ""
+	}
+	return p
+}
+
 // Contacts returns conversation summaries as a JSON array of ConvSummary.
 func Contacts() string {
 	if store == nil {
