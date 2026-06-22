@@ -11,10 +11,12 @@ import kotlin.math.roundToInt
 /** Decode a gallery URI, downscale to <=1280px longest side, encode WebP q80. */
 fun encodeWebp(context: Context, uri: Uri): ByteArray {
     val resolver = context.contentResolver
-    // First pass: bounds only, to compute a sampling factor.
+    // First pass: bounds only, to compute a sampling factor. In inJustDecodeBounds
+    // mode decodeStream always returns null (it only fills bounds), so null-check
+    // the stream itself, not the decode result.
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-        ?: throw IllegalStateException("cannot open image")
+    (resolver.openInputStream(uri) ?: throw IllegalStateException("cannot open image"))
+        .use { BitmapFactory.decodeStream(it, null, bounds) }
     val maxDim = 1280
     var sample = 1
     val longest = max(bounds.outWidth, bounds.outHeight)
