@@ -22,6 +22,11 @@ var OnGroup GroupHandler
 // header). Text MSG/SYNC larger than this is REJECTed.
 const MaxTextB64 = 5500
 
+// MaxImageBytes is the raw image size cap (spec: 2 MiB). MaxImageB64 bounds the
+// base64-encoded IMAGE payload (base64 ~1.34x + OpenSSL salt header).
+const MaxImageBytes = 2 << 20
+const MaxImageB64 = 3_000_000
+
 // HandleMessages runs the receive loop for an established session: it processes
 // MSG, SYNC, ACK, REJECT and PING, persisting incoming messages (deduplicated
 // by msg_id for SYNC) and updating outgoing status on ACK/REJECT. onRecv, if
@@ -100,6 +105,38 @@ func HandleMessages(session *Session, store *storage.Store, secret string, idle 
 			}
 			store.AppendMessage(peerOnion, stored)
 			session.SendAck(stored.ID)
+			notify(onRecv, stored)
+
+		case protocol.TypeImage:
+			// IMAGE:<msgID>:<b64> — sender-assigned id, deduped by id.
+			f := msg.Fields
+			if len(f) < 2 {
+				continue
+			}
+			imgID := f[0]
+			if len(f[1]) > MaxImageB64 {
+				session.WriteMessage(protocol.NewMessage(protocol.TypeReject,
+					fmt.Sprintf("%s:%s", imgID, "size_exceeded")))
+				continue
+			}
+			if isDup(store, peerOnion, imgID) {
+				session.SendAck(imgID)
+				continue
+			}
+			plain, ok := decode(f[1], secret)
+			if !ok {
+				continue
+			}
+			path, werr := store.WriteMediaFile(peerOnion, imgID, storage.FileTypeImage, plain)
+			if werr != nil {
+				continue
+			}
+			stored := &storage.Message{
+				ID: imgID, Dir: "in", Type: "image", File: path,
+				TS: time.Now().UnixMilli(), Status: storage.StatusDelivered,
+			}
+			store.AppendMessage(peerOnion, stored)
+			session.SendAck(imgID)
 			notify(onRecv, stored)
 
 		case protocol.TypeACK:

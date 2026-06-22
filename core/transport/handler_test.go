@@ -13,11 +13,18 @@ import (
 	"github.com/terminalphone-chat/core/storage"
 )
 
-// Exercises HandleMessages over a loopback TCP pair (no Tor): a peer sends SYNC
-// messages and we assert dedup, ACK-by-id, persistence, and size-reject.
-func TestHandleMessagesSyncDedupAndReject(t *testing.T) {
-	const secret = "test-secret"
-	store, err := storage.NewStore(t.TempDir())
+// newLoopbackHandler sets up a loopback TCP pair and returns:
+//   - srv: the server-side Session (peer onion = "alice.onion"), which the caller
+//     should pass to HandleMessages in a goroutine.
+//   - cli: the client-side Session (peer onion = "bob.onion"), used to send frames.
+//   - store: a temp-dir Store.
+//   - secret: the shared cipher secret.
+//   - peerOnion: the onion address that the server sees as the remote peer ("alice.onion").
+func newLoopbackHandler(t *testing.T) (srv, cli *Session, store *storage.Store, secret, peerOnion string) {
+	t.Helper()
+	const sharedSecret = "test-secret"
+
+	st, err := storage.NewStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -26,30 +33,42 @@ func TestHandleMessagesSyncDedupAndReject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ln.Close()
+	t.Cleanup(func() { ln.Close() })
 
-	// Server: accept, handshake, run the handler under test.
+	srvCh := make(chan *Session, 1)
 	go func() {
 		conn, err := ln.Accept()
 		if err != nil {
 			return
 		}
-		srv, err := NewSession(conn, "bob.onion", "aes-256-cbc", secret)
+		s, err := NewSession(conn, "bob.onion", "aes-256-cbc", sharedSecret)
 		if err != nil {
 			return
 		}
-		HandleMessages(srv, store, secret, 5*time.Second, nil)
+		srvCh <- s
 	}()
 
 	conn, err := net.Dial("tcp", ln.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
-	cli, err := NewSession(conn, "alice.onion", "aes-256-cbc", secret)
+	c, err := NewSession(conn, "alice.onion", "aes-256-cbc", sharedSecret)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer cli.Close()
+	t.Cleanup(func() { c.Close() })
+
+	s := <-srvCh
+	return s, c, st, sharedSecret, "alice.onion"
+}
+
+// Exercises HandleMessages over a loopback TCP pair (no Tor): a peer sends SYNC
+// messages and we assert dedup, ACK-by-id, persistence, and size-reject.
+func TestHandleMessagesSyncDedupAndReject(t *testing.T) {
+	srv, cli, store, secret, _ := newLoopbackHandler(t)
+
+	// Server: run the handler under test.
+	go HandleMessages(srv, store, secret, 5*time.Second, nil)
 
 	sendSync := func(id, body string) {
 		enc, _ := crypto.Encrypt([]byte(body), secret)
@@ -106,6 +125,45 @@ func TestHandleMessagesSyncDedupAndReject(t *testing.T) {
 	}
 	if m1Count != 1 {
 		t.Errorf("m1 stored %d times, want 1 (dedup failed)", m1Count)
+	}
+}
+
+func TestHandleMessagesImage(t *testing.T) {
+	srv, cli, store, secret, peerOnion := newLoopbackHandler(t)
+	go HandleMessages(srv, store, secret, time.Minute, nil)
+
+	// Build IMAGE:<id>:<b64( enc(webp) )>
+	webp := []byte("FAKEWEBPDATA")
+	enc, err := crypto.Encrypt(webp, secret)
+	if err != nil {
+		t.Fatalf("encrypt: %v", err)
+	}
+	b64 := base64.StdEncoding.EncodeToString(enc)
+	if err := cli.WriteMessage(protocol.NewMessage(protocol.TypeImage, "img1:"+b64)); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+
+	// Expect an ACK for img1.
+	cli.SetReadDeadline(time.Now().Add(5 * time.Second))
+	ack, err := cli.Recv()
+	if err != nil || ack == nil || ack.Type != protocol.TypeACK || ack.Payload != "img1" {
+		t.Fatalf("want ACK img1, got %+v err %v", ack, err)
+	}
+
+	// File stored + message recorded.
+	got, err := store.ReadMediaFile(peerOnion, "img1", storage.FileTypeImage)
+	if err != nil || string(got) != "FAKEWEBPDATA" {
+		t.Fatalf("stored image mismatch: %q err %v", got, err)
+	}
+	msgs, _ := store.ReadMessages(peerOnion)
+	found := false
+	for _, m := range msgs {
+		if m.ID == "img1" && m.Type == "image" && m.Dir == "in" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("image message not stored: %+v", msgs)
 	}
 }
 
