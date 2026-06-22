@@ -49,8 +49,14 @@ fun TermScaffold(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-fun TermText(text: String, color: Color = Term.green, modifier: Modifier = Modifier) {
-    Text(text = text, color = color, style = Term.mono, modifier = modifier)
+fun TermText(
+    text: String,
+    color: Color = Term.green,
+    modifier: Modifier = Modifier,
+    maxLines: Int = Int.MAX_VALUE,
+    overflow: androidx.compose.ui.text.style.TextOverflow = androidx.compose.ui.text.style.TextOverflow.Clip,
+) {
+    Text(text = text, color = color, style = Term.mono, modifier = modifier, maxLines = maxLines, overflow = overflow)
 }
 
 @Composable

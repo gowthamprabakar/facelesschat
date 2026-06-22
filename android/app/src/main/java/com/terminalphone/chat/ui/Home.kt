@@ -5,8 +5,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -22,11 +23,13 @@ fun HomeScreen(nav: Navigator) {
     var cmd by remember { mutableStateOf("") }
     var err by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
+    val now = remember { mutableStateOf(0L) }
 
     LaunchedEffect(Unit) {
         while (true) {
             status = Repo.status(); onion = Repo.onion()
             contacts = Repo.contacts(); groups = Repo.groups()
+            now.value = System.currentTimeMillis()
             delay(2000)
         }
     }
@@ -42,48 +45,70 @@ fun HomeScreen(nav: Navigator) {
             } else err = "usage: /add <onion> <secret>"
             "/msg" -> if (parts.size >= 2) nav.go(Screen.Chat(parts[1])) else err = "usage: /msg <onion>"
             "/id" -> nav.go(Screen.Identity)
-            "/list" -> {} // list already shown
+            "/list" -> {}
             else -> err = "unknown command: ${parts.getOrNull(0)}"
         }
         cmd = ""
     }
 
     TermScaffold {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             TermText("terminalphone*")
             TermText("[≡]", modifier = Modifier.clickable { nav.go(Screen.Settings) })
         }
-        TermText(if (onion.isEmpty()) "connecting…" else "${onion.take(16)}… · ${status.ifEmpty { "…" }}", color = Term.dim)
+        TermText(
+            if (onion.isEmpty()) "connecting…" else "${onion.take(16)}… · ${status.ifEmpty { "…" }}",
+            color = Term.dim,
+        )
+        TermDivider()
         LazyColumn(Modifier.weight(1f)) {
+            if (contacts.isEmpty() && groups.isEmpty()) {
+                item { EmptyState("add a contact to begin") }
+            }
             if (groups.isNotEmpty()) {
                 item { SectionHeader("groups") }
                 items(groups) { g ->
-                    TermText(
-                        "#${g.name}",
-                        modifier = Modifier.fillMaxWidth()
-                            .clickable { nav.go(Screen.GroupChat(g.id)) }
-                            .padding(vertical = 6.dp)
-                    )
+                    Row(
+                        Modifier.fillMaxWidth().clickable { nav.go(Screen.GroupChat(g.id)) }.padding(vertical = Space.sm),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            TermText("#${g.name}", color = Term.accents[onionColorIndex(g.id)])
+                            if (g.lastBody.isNotEmpty())
+                                TermText(g.lastBody, color = Term.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        TermText(relativeTime(g.lastTs, now.value), color = Term.dim)
+                    }
                 }
             }
-            item { SectionHeader("conversations") }
-            items(contacts) { c ->
-                Column(Modifier.fillMaxWidth().clickable { nav.go(Screen.Chat(c.onion)) }.padding(vertical = 6.dp)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        TermText("> ${c.label}")
-                        if (c.unread > 0) TermText("·${c.unread}", color = Term.amber)
+            if (contacts.isNotEmpty()) {
+                item { SectionHeader("conversations") }
+                items(contacts) { c ->
+                    Row(
+                        Modifier.fillMaxWidth().clickable { nav.go(Screen.Chat(c.onion)) }.padding(vertical = Space.sm),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Row {
+                                TermText(c.label, color = Term.accents[onionColorIndex(c.onion)])
+                                if (c.unread > 0) { Spacer(Modifier.width(Space.sm)); TermText("·${c.unread}", color = Term.amber) }
+                            }
+                            if (c.lastBody.isNotEmpty()) {
+                                val prefix = if (c.lastDir == "out") "→ " else "← "
+                                TermText(prefix + c.lastBody, color = Term.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        TermText(relativeTime(c.lastTs, now.value), color = Term.dim)
                     }
-                    val prefix = if (c.lastDir == "out") "  → " else "  ← "
-                    if (c.lastBody.isNotEmpty()) TermText(prefix + c.lastBody, color = Term.dim)
                 }
             }
         }
         TermDivider()
-        Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             TermButton("+ contact", { nav.go(Screen.AddContact) })
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(Space.sm))
             TermButton("+ group", { nav.go(Screen.CreateGroup) })
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(Space.sm))
             TermField(cmd, { cmd = it }, "/add /msg /id", Modifier.weight(1f))
             TermButton("run", { runCommand() })
         }
