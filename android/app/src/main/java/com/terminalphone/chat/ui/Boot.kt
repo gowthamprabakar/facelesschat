@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 
 @Composable
@@ -33,10 +32,10 @@ fun BootScreen(nav: Navigator) {
     TermScaffold {
         TermText("terminalphone*")
         TermText("secure chat over tor", color = Term.dim)
-        Spacer(Modifier.height(24.dp))
-        lines.forEach { TermText(it) }
+        Spacer(Modifier.height(Space.lg))
+        lines.forEach { TermText(it, color = Term.dim) }
         if (onion.isNotEmpty()) {
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(Space.md))
             TermText("> $onion")
             TermText("  ready", color = Term.dim)
         }

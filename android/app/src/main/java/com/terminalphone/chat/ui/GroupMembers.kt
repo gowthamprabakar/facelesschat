@@ -6,7 +6,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -19,6 +18,7 @@ fun GroupMembersScreen(nav: Navigator, groupId: String) {
     var contacts by remember { mutableStateOf(listOf<Contact>()) }
     var err by remember { mutableStateOf("") }
     var confirmKick by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(groupId) {
@@ -32,45 +32,60 @@ fun GroupMembersScreen(nav: Navigator, groupId: String) {
     val addable = contacts.filter { it.onion !in activeOnions }
 
     TermScaffold {
-        TermText("< back", modifier = Modifier.clickableBack(nav))
-        SectionHeader("members")
+        ScreenHeader(nav, "members")
         LazyColumn(Modifier.weight(1f)) {
             items(members.filter { it.status == "active" }) { m ->
-                Row(Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                Row(Modifier.fillMaxWidth().padding(vertical = Space.sm),
                     horizontalArrangement = Arrangement.SpaceBetween) {
                     TermText(m.onion.take(16) + "…")
                     TermText("kick", color = Term.amber,
                         modifier = Modifier.clickable { confirmKick = m.onion })
                 }
             }
-            if (addable.isNotEmpty()) {
+            if (addable.isEmpty()) {
+                item { EmptyState("no contacts to add yet") }
+            } else {
                 item { SectionHeader("add contact") }
                 items(addable) { c ->
-                    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                    Row(Modifier.fillMaxWidth().padding(vertical = Space.sm),
                         horizontalArrangement = Arrangement.SpaceBetween) {
                         TermText(c.label, color = Term.dim)
-                        TermText("add", color = Term.green, modifier = Modifier.clickable {
-                            scope.launch {
-                                val e = withContext(Dispatchers.IO) { runCatching { Mobile.addToGroup(groupId, c.onion) }.exceptionOrNull() }
-                                err = e?.message ?: ""
-                            }
-                        })
+                        TermText(if (busy) "updating…" else "add", color = Term.green,
+                            modifier = Modifier.clickable {
+                                if (!busy) {
+                                    busy = true
+                                    scope.launch {
+                                        val e = withContext(Dispatchers.IO) { runCatching { Mobile.addToGroup(groupId, c.onion) }.exceptionOrNull() }
+                                        busy = false
+                                        err = e?.message ?: ""
+                                    }
+                                }
+                            })
                     }
                 }
             }
         }
-        if (err.isNotEmpty()) TermText(err, color = Term.red)
+        if (err.isNotEmpty()) {
+            Spacer(Modifier.height(Space.sm))
+            TermText(err, color = Term.red)
+        }
         confirmKick?.let { onion ->
             TermDivider()
+            Spacer(Modifier.height(Space.sm))
             TermText("kick ${onion.take(16)}…? re-keys the group.", color = Term.amber)
+            Spacer(Modifier.height(Space.sm))
             Row {
                 TermButton("cancel", { confirmKick = null })
-                Spacer(Modifier.width(12.dp))
-                TermButton("kick", {
-                    scope.launch {
-                        val e = withContext(Dispatchers.IO) { runCatching { Mobile.removeFromGroup(groupId, onion) }.exceptionOrNull() }
-                        err = e?.message ?: ""
-                        confirmKick = null
+                Spacer(Modifier.width(Space.md))
+                TermButton(if (busy) "updating…" else "kick", {
+                    if (!busy) {
+                        busy = true
+                        scope.launch {
+                            val e = withContext(Dispatchers.IO) { runCatching { Mobile.removeFromGroup(groupId, onion) }.exceptionOrNull() }
+                            busy = false
+                            err = e?.message ?: ""
+                            confirmKick = null
+                        }
                     }
                 })
             }

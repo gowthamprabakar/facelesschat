@@ -8,7 +8,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.unit.dp
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import kotlinx.coroutines.Dispatchers
@@ -33,14 +32,14 @@ fun IdentityScreen(nav: Navigator) {
     }
 
     TermScaffold {
-        Row(Modifier.fillMaxWidth()) { TermText("< back", modifier = Modifier.clickableBack(nav)) }
-        SectionHeader("your identity")
+        ScreenHeader(nav, "identity")
+        Spacer(Modifier.height(Space.md))
         val b = bmp
-        if (b != null) Image(b.asImageBitmap(), contentDescription = "onion QR", modifier = Modifier.size(220.dp))
+        if (b != null) Image(b.asImageBitmap(), contentDescription = "onion QR", modifier = Modifier.size(Space.lg * 14))
         else TermText("generating…", color = Term.dim)
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(Space.md))
         TermText(onion)
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(Space.md))
         TermButton("copy", { clip.setText(AnnotatedString(onion)) })
     }
 }
