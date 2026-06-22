@@ -24,6 +24,20 @@ object Term {
     val amber = Color(0xFFFFB000)
     val red = Color(0xFFFF5555)
     val mono = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 14.sp, color = green)
+    val accents = listOf(
+        Color(0xFF4FD6E0), // cyan
+        Color(0xFFFF6FCF), // pink
+        Color(0xFFE8D44D), // yellow
+        Color(0xFFFF9F4F), // orange
+        Color(0xFFB58CFF), // lavender
+    )
+}
+
+object Space {
+    val xs = 4.dp
+    val sm = 8.dp
+    val md = 12.dp
+    val lg = 16.dp
 }
 
 @Composable
