@@ -472,6 +472,32 @@ func (s *Store) FilePath(onion, msgID, fileType string) string {
 	return filepath.Join(dir, fmt.Sprintf("%s_%s%s", fileType, msgID, ext))
 }
 
+// WriteMediaFile writes media bytes to the conversation's files dir and returns
+// the absolute path. Creates the files dir if missing; fsyncs file and dir.
+func (s *Store) WriteMediaFile(onion, msgID, fileType string, data []byte) (string, error) {
+	path := s.FilePath(onion, msgID, fileType)
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return "", fmt.Errorf("mkdir files: %w", err)
+	}
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		return "", fmt.Errorf("write media: %w", err)
+	}
+	if f, err := os.Open(path); err == nil {
+		f.Sync()
+		f.Close()
+	}
+	if d, err := os.Open(filepath.Dir(path)); err == nil {
+		d.Sync()
+		d.Close()
+	}
+	return path, nil
+}
+
+// ReadMediaFile reads media bytes for a conversation message.
+func (s *Store) ReadMediaFile(onion, msgID, fileType string) ([]byte, error) {
+	return os.ReadFile(s.FilePath(onion, msgID, fileType))
+}
+
 // Helper: append a JSON-marshaled struct as a line in a file with flock.
 func appendJSONL(filePath, lockPath string, v interface{}) error {
 	// Ensure lock file exists
