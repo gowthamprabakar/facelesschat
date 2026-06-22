@@ -1,5 +1,7 @@
 package com.terminalphone.chat.ui
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import mobile.Mobile
 import org.json.JSONArray
 
@@ -25,10 +27,15 @@ data class Member(val onion: String, val status: String)
 data class Reaction(val target: String, val emoji: String, val count: Int, val mine: Boolean)
 
 object Repo {
-    fun status(): String = runCatching { Mobile.status() }.getOrDefault("")
-    fun onion(): String = runCatching { Mobile.myOnion() }.getOrDefault("")
+    suspend fun status(): String = withContext(Dispatchers.IO) {
+        runCatching { Mobile.status() }.getOrDefault("")
+    }
 
-    fun contacts(): List<Contact> {
+    suspend fun onion(): String = withContext(Dispatchers.IO) {
+        runCatching { Mobile.myOnion() }.getOrDefault("")
+    }
+
+    suspend fun contacts(): List<Contact> = withContext(Dispatchers.IO) {
         val out = ArrayList<Contact>()
         runCatching {
             val a = JSONArray(Mobile.contacts())
@@ -41,10 +48,10 @@ object Repo {
                 ))
             }
         }
-        return out
+        out
     }
 
-    fun messages(onion: String): List<Msg> {
+    suspend fun messages(onion: String): List<Msg> = withContext(Dispatchers.IO) {
         val out = ArrayList<Msg>()
         runCatching {
             val a = JSONArray(Mobile.messages(onion))
@@ -56,10 +63,10 @@ object Repo {
                 ))
             }
         }
-        return out
+        out
     }
 
-    fun groups(): List<Group> {
+    suspend fun groups(): List<Group> = withContext(Dispatchers.IO) {
         val out = ArrayList<Group>()
         runCatching {
             val a = JSONArray(Mobile.groups())
@@ -68,10 +75,10 @@ object Repo {
                 out.add(Group(o.optString("id"), o.optString("name"), o.optString("last_body"), o.optLong("last_ts")))
             }
         }
-        return out
+        out
     }
 
-    fun groupMembers(id: String): List<Member> {
+    suspend fun groupMembers(id: String): List<Member> = withContext(Dispatchers.IO) {
         val out = ArrayList<Member>()
         runCatching {
             val a = JSONArray(Mobile.groupMembers(id))
@@ -80,10 +87,10 @@ object Repo {
                 out.add(Member(o.optString("onion"), o.optString("status")))
             }
         }
-        return out
+        out
     }
 
-    fun groupMessages(id: String): List<GMsg> {
+    suspend fun groupMessages(id: String): List<GMsg> = withContext(Dispatchers.IO) {
         val out = ArrayList<GMsg>()
         runCatching {
             val a = JSONArray(Mobile.groupMessages(id))
@@ -95,10 +102,10 @@ object Repo {
                 ))
             }
         }
-        return out
+        out
     }
 
-    fun groupReactions(id: String): List<Reaction> {
+    suspend fun groupReactions(id: String): List<Reaction> = withContext(Dispatchers.IO) {
         val out = ArrayList<Reaction>()
         runCatching {
             val a = JSONArray(Mobile.groupReactions(id))
@@ -107,6 +114,6 @@ object Repo {
                 out.add(Reaction(o.optString("target"), o.optString("emoji"), o.optInt("count"), o.optBoolean("mine")))
             }
         }
-        return out
+        out
     }
 }
