@@ -116,4 +116,12 @@ object Repo {
         }
         out
     }
+
+    suspend fun sendImage(onion: String, webp: ByteArray): String? = withContext(Dispatchers.IO) {
+        runCatching { Mobile.sendImage(onion, webp) }.exceptionOrNull()?.message
+    }
+
+    suspend fun imagePath(onion: String, msgID: String): String = withContext(Dispatchers.IO) {
+        runCatching { Mobile.imagePath(onion, msgID) }.getOrDefault("")
+    }
 }
