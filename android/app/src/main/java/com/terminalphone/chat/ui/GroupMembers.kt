@@ -34,7 +34,7 @@ fun GroupMembersScreen(nav: Navigator, groupId: String) {
     TermScaffold {
         ScreenHeader(nav, "members")
         LazyColumn(Modifier.weight(1f)) {
-            items(members.filter { it.status == "active" }) { m ->
+            items(members.filter { it.status == "active" }, key = { it.onion }) { m ->
                 Row(Modifier.fillMaxWidth().padding(vertical = Space.sm),
                     horizontalArrangement = Arrangement.SpaceBetween) {
                     TermText(m.onion.take(16) + "…")
@@ -46,7 +46,7 @@ fun GroupMembersScreen(nav: Navigator, groupId: String) {
                 item { EmptyState("no contacts to add yet") }
             } else {
                 item { SectionHeader("add contact") }
-                items(addable) { c ->
+                items(addable, key = { it.onion }) { c ->
                     Row(Modifier.fillMaxWidth().padding(vertical = Space.sm),
                         horizontalArrangement = Arrangement.SpaceBetween) {
                         TermText(c.label, color = Term.dim)

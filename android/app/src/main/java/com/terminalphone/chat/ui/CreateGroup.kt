@@ -32,7 +32,7 @@ fun CreateGroupScreen(nav: Navigator) {
             if (contacts.isEmpty()) {
                 item { EmptyState("no contacts to add yet") }
             }
-            items(contacts) { c ->
+            items(contacts, key = { it.onion }) { c ->
                 val on = selected.contains(c.onion)
                 TermText(
                     (if (on) "[x] " else "[ ] ") + c.label,

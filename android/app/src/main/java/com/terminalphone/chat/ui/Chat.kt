@@ -31,7 +31,7 @@ fun ChatScreen(nav: Navigator, onion: String) {
     var sending by remember { mutableStateOf(false) }
     val scrollState = rememberScrollState()
     val scope = rememberCoroutineScope()
-    val now = remember { mutableStateOf(0L) }
+    val now = remember { mutableStateOf(System.currentTimeMillis()) }
 
     LaunchedEffect(onion) {
         self = Repo.onion()

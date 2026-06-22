@@ -8,7 +8,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -29,7 +28,7 @@ fun GroupChatScreen(nav: Navigator, groupId: String) {
     var sending by remember { mutableStateOf(false) }
     val scroll = rememberScrollState()
     val scope = rememberCoroutineScope()
-    val now = remember { mutableStateOf(0L) }
+    val now = remember { mutableStateOf(System.currentTimeMillis()) }
 
     LaunchedEffect(groupId) {
         self = Repo.onion()

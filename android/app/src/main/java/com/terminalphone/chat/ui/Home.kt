@@ -23,7 +23,7 @@ fun HomeScreen(nav: Navigator) {
     var cmd by remember { mutableStateOf("") }
     var err by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
-    val now = remember { mutableStateOf(0L) }
+    val now = remember { mutableStateOf(System.currentTimeMillis()) }
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -67,7 +67,7 @@ fun HomeScreen(nav: Navigator) {
             }
             if (groups.isNotEmpty()) {
                 item { SectionHeader("groups") }
-                items(groups) { g ->
+                items(groups, key = { it.id }) { g ->
                     Row(
                         Modifier.fillMaxWidth().clickable { nav.go(Screen.GroupChat(g.id)) }.padding(vertical = Space.sm),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -83,7 +83,7 @@ fun HomeScreen(nav: Navigator) {
             }
             if (contacts.isNotEmpty()) {
                 item { SectionHeader("conversations") }
-                items(contacts) { c ->
+                items(contacts, key = { it.onion }) { c ->
                     Row(
                         Modifier.fillMaxWidth().clickable { nav.go(Screen.Chat(c.onion)) }.padding(vertical = Space.sm),
                         horizontalArrangement = Arrangement.SpaceBetween,
